@@ -93,7 +93,7 @@ async def test_a_patient_books_by_text_and_staff_take_the_thread_over(
     assistant = TextAssistant(runtime)
 
     # A known number is that patient; the model only proposes, the server asks.
-    thread = await clinic.text("Can I see Dr Rao in three days?")
+    thread = await clinic.text("Please book me in with Dr Rao in three days.")
     assert await assistant.answer(clinic.tenant_id, thread) is False
     asked = (await clinic.rows(OutboundMessage))[-1]
     assert (asked.kind, asked.recipient, asked.sender) == ("reply", PATIENT_NUMBER, clinic.number)
@@ -142,6 +142,39 @@ async def test_a_patient_books_by_text_and_staff_take_the_thread_over(
     assert (await threads.hand_back(clinic.owner, thread)).handler == "assistant"
     # The other clinic sees none of it.
     assert await threads.list(tenancy.context(tenancy.b), 10, 0) == []
+
+
+async def test_a_question_about_a_day_is_answered_and_books_nothing(
+    tenancy: TenancyFixture,
+) -> None:
+    clinic = await Clinic(tenancy).open()
+    runtime, model = clinic.runtime(
+        clinic.availability(), book_first_offered, "Dr. Rao is free that day. Which time suits you?"
+    )
+    thread = await clinic.text("Can I see Dr Rao in three days?")
+    await TextAssistant(runtime).answer(clinic.tenant_id, thread)
+
+    refused = model.requests[-1].turns[-1]
+    assert isinstance(refused, ToolResult) and refused.content["status"] == "no_time_chosen"
+    assert (await clinic.rows(OutboundMessage))[-1].body.endswith("Which time suits you?")
+    assert await clinic.rows(Appointment) == []
+    assert (await ConversationService(clinic.sessions).get(clinic.owner, thread)).handler == (
+        "assistant"
+    )
+
+
+async def test_when_a_turn_breaks_the_patient_is_told_and_a_ticket_waits(
+    tenancy: TenancyFixture,
+) -> None:
+    clinic = await Clinic(tenancy).open()
+    runtime, _ = clinic.runtime(RuntimeError("broken"))
+    thread = await clinic.text("Do you do blood tests?")
+    await TextAssistant(runtime).answer(clinic.tenant_id, thread)
+
+    assert "passed it to the team" in (await clinic.rows(OutboundMessage))[-1].body
+    assert (await ConversationService(clinic.sessions).get(clinic.owner, thread)).handler == "staff"
+    waiting = await TicketService(clinic.sessions).list(clinic.owner, 10, 0)
+    assert [(row.conversation_id, row.priority) for row in waiting] == [(thread, "high")]
 
 
 async def test_when_the_model_is_down_the_patient_is_told_and_a_ticket_waits(

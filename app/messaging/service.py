@@ -20,6 +20,7 @@ from app.ai.engine import Done, Handoff, Say
 from app.ai.runtime import AssistantRuntime
 from app.ai.session import Session
 from app.ai.usage import record_turn
+from app.ai.wording import spoken
 from app.auth.context import ActorType, RequestContext
 from app.auth.policies import Permission, require_permission
 from app.conversation.manager import ConversationStateManager
@@ -226,7 +227,7 @@ class TextAssistant:
         except Exception:
             # Whatever went wrong, the patient is not left without an answer.
             logger.error("text_turn_failed", extra={"conversation_id": str(conversation_id)})
-            reply = [reply[0]] if reply else []
+            reply = [*reply[:1], spoken(state.language, "staff_will_reply")]
             handoff = Handoff("unavailable")
         body = " ".join(reply)[:MAX_TEXT]
         if body:

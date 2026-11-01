@@ -674,6 +674,7 @@ async def test_two_twilio_accounts_route_to_two_tenants_over_http(
         assert catalog.status_code == 200
         assert {item["provider"] for item in catalog.json()} == {
             "language_router",
+            "sarvam_router",
             "twilio",
             "deepgram",
             "azure_speech",
