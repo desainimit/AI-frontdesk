@@ -251,7 +251,12 @@ async def test_voice_changes_with_reply_language_and_never_passes_eleven_voice_t
             self.name = name
 
         async def synthesize(
-            self, text: str, voice_id: str | None = None, *, language: str | None = None
+            self,
+            text: str,
+            voice_id: str | None = None,
+            *,
+            language: str | None = None,
+            delivery: object = None,
         ) -> AsyncIterator[bytes]:
             calls.append((self.name, voice_id, language))
             yield b"\0\0"

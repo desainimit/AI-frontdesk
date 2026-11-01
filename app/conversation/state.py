@@ -390,6 +390,39 @@ class SafetyState(BaseModel):
     transfer_returned: bool = False
 
 
+class Mood(StrEnum):
+    NEUTRAL = "neutral"
+    PLEASED = "pleased"
+    HURRIED = "hurried"
+    CONFUSED = "confused"
+    UPSET = "upset"
+    WORRIED = "worried"
+    SAD = "sad"
+
+
+class MoodState(BaseModel):
+    """How the caller seems right now (app.conversation.mood). On calls only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Set for a call when the platform has it on; nothing below changes while it is off.
+    enabled: bool = False
+    mood: Mood = Mood.NEUTRAL
+    # The turn this mood began, and the last turn anything showed it.
+    since_turn: int = Field(default=0, ge=0)
+    seen_turn: int = Field(default=0, ge=0)
+    # Times in a row the caller has had to say the same thing again.
+    repeats: int = Field(default=0, ge=0)
+    # The feeling that has just eased, for this turn only: no more apologies.
+    eased_from: Mood | None = None
+    # The kind words already said this turn, before the model's reply.
+    comforted_with: str | None = Field(default=None, max_length=120)
+
+    @property
+    def current(self) -> Mood:
+        return self.mood if self.enabled else Mood.NEUTRAL
+
+
 class AppointmentOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["book_appointment", "cancel_appointment", "reschedule_appointment"]
@@ -434,6 +467,8 @@ class ConversationState(BaseModel):
     confirmation_state: ConfirmationState = Field(default_factory=ConfirmationState)
     confirmation_timeout_seconds: float = Field(default=120, gt=0, le=600)
     safety_state: SafetyState = Field(default_factory=SafetyState)
+    # An inference about a patient, kept in memory for this call: never stored or shown.
+    mood_state: MoodState = Field(default_factory=MoodState, exclude=True)
 
     appointment_draft: AppointmentDraft | None = None
     appointment_operation: AppointmentOperation | None = None

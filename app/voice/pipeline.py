@@ -27,6 +27,7 @@ from app.voice.processors.interruption import (
 )
 from app.voice.stt.base import SpeechToTextProvider, STTStream, TranscriptionResult
 from app.voice.tts.base import TextToSpeechProvider
+from app.voice.tts.delivery import NEUTRAL, Delivery
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,8 @@ DEVANAGARI = re.compile("[ऀ-ॿ]")
 BEAT_SECONDS = 0.35
 # Telephone silence, 20 ms of it.
 SILENT_FRAME = bytes([0xFF]) * ULAW_FRAME
+# How a finished sentence ends, as opposed to the first clause of one said ahead.
+SENTENCE_ENDS = (".", "?", "!", "।", "?")
 
 
 class PhraseStore(Protocol):
@@ -72,8 +75,10 @@ class Speech:
         text: str,
         source: AsyncIterator[bytes],
         on_complete: Callable[[bytes], Coroutine[Any, Any, None]] | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> None:
         self.text = text
+        self.delivery = delivery
         self.started_at: float | None = None
         self.duration = 0.0
         self.played = False
@@ -82,12 +87,17 @@ class Speech:
         self._task = asyncio.create_task(self._fill(source))
 
     @classmethod
-    def ready(cls, text: str, audio: bytes) -> "Speech":
+    def ready(cls, text: str, audio: bytes, delivery: Delivery = NEUTRAL) -> "Speech":
         async def frames() -> AsyncIterator[bytes]:
             for start in range(0, len(audio), ULAW_FRAME):
                 yield audio[start : start + ULAW_FRAME]
 
-        return cls(text, frames())
+        return cls(text, frames(), delivery=delivery)
+
+    @property
+    def beat_after(self) -> float:
+        """The breath taken after this, once it is a whole sentence."""
+        return self.delivery.beat if self.text.rstrip().endswith(SENTENCE_ENDS) else 0.0
 
     async def _fill(self, source: AsyncIterator[bytes]) -> None:
         made = bytearray()
@@ -500,7 +510,12 @@ class VoicePipeline:
                 self._turns.task_done()
 
     async def prepare(
-        self, text: str, voice_id: str | None = None, *, cache: bool = False
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        cache: bool = False,
+        delivery: Delivery = NEUTRAL,
     ) -> Speech:
         """Start making the audio for `text` now; play it later with `play`.
 
@@ -509,6 +524,9 @@ class VoicePipeline:
         language = self.conversation_state.language if self.conversation_state else None
         voice_id = voice_id or self.voice_id
         voice = str(getattr(self.tts, "voice_key", self.tts.name)) + ":" + (voice_id or "")
+        if delivery != NEUTRAL:
+            # The same words said differently are different audio.
+            voice += ":" + delivery.name
         # Said the way a person reads it; the transcript keeps the written form.
         spoken = speakable(text, language)
         if language in {None, "en", "hi-Latn"} and DEVANAGARI.search(text):
@@ -518,14 +536,17 @@ class VoicePipeline:
         if cache and self.phrases is not None:
             audio = await self.phrases.get(voice, language or "", text)
             if audio:
-                return Speech.ready(text, audio)
+                return Speech.ready(text, audio, delivery)
             phrases = self.phrases
 
             async def keep(made: bytes) -> None:
                 await phrases.put(voice, language or "", text, made)
 
-            return Speech(text, ulaw_speech(self.tts, spoken, voice_id, language), keep)
-        return Speech(text, ulaw_speech(self.tts, spoken, voice_id, language))
+            source = ulaw_speech(self.tts, spoken, voice_id, language, delivery)
+            return Speech(text, source, keep, delivery)
+        return Speech(
+            text, ulaw_speech(self.tts, spoken, voice_id, language, delivery), delivery=delivery
+        )
 
     async def speak(
         self,
@@ -535,6 +556,7 @@ class VoicePipeline:
         record: bool = True,
         follow_on: bool = False,
         cache: bool = False,
+        delivery: Delivery = NEUTRAL,
     ) -> bool:
         """Speak one piece of text. True when all of it was sent, false when the caller
         spoke over it or the call ended.
@@ -548,7 +570,14 @@ class VoicePipeline:
 
         if record:
             await self._record(text)
-        return await self.play(await self.prepare(text, voice_id, cache=cache), follow_on=follow_on)
+        speech = await self.prepare(text, voice_id, cache=cache, delivery=delivery)
+        return await self.play(speech, follow_on=follow_on)
+
+    async def pause(self, seconds: float) -> bool:
+        """A moment of silence after what is already playing. False when interrupted."""
+        return await self.play(
+            Speech.ready("", SILENT_FRAME * round(seconds / 0.02)), follow_on=True
+        )
 
     async def speak_lines(
         self, lines: list[Line], *, beat: float = BEAT_SECONDS, protect_first: bool = False
@@ -565,10 +594,8 @@ class VoicePipeline:
         self._protected = protect_first
         try:
             for index, (line, speech) in enumerate(zip(lines, speeches, strict=True)):
-                if index and beat > 0:
-                    pause = Speech.ready("", SILENT_FRAME * round(beat / 0.02))
-                    if not await self.play(pause, follow_on=True):
-                        return False
+                if index and beat > 0 and not await self.pause(beat):
+                    return False
                 if line.record:
                     await self._record(line.text)
                 if not await self.play(speech, follow_on=True):

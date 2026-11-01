@@ -135,6 +135,10 @@ Uploaded documents live in the bucket; turn on its versioning.
 
 ## When something is wrong
 
+**The receptionist's voice or tone sounds wrong.** Set `CALLER_MOOD_ENABLED=false` and
+restart the API: the next call sounds as it did before moods were read. Calls and bookings
+do not depend on it.
+
 **Nobody can sign in as a platform administrator.** On the server:
 
 ```sh

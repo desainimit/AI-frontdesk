@@ -197,6 +197,8 @@ class Settings(BaseSettings):
     # and how much the text model thinks. Empty uses the catalog defaults.
     llm_config: dict[str, Any] = Field(default_factory=dict)
     safety_semantic_enabled: bool = True
+    # On calls: read how the caller seems and let it shape the reply and the voice.
+    caller_mood_enabled: bool = True
     product_name: str = "AI Frontdesk"
     support_email: str = ""
     # The apps providers connect their own calendars through.

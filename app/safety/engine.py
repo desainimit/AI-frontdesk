@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from app.ai.wording import spoken
 from app.conversation.confirmation import plain_answer
+from app.conversation.mood import note_reading
 from app.conversation.state import ConversationState, FlowType, SafetyDecision
 from app.safety import handover
 from app.safety.classifier import SafetyClassifier
@@ -87,6 +88,7 @@ class SafetyEngine:
             try:
                 async with asyncio.timeout(self.classifier_timeout_seconds):
                     signal = await self.classifier.classify(utterance, context_hint)
+                note_reading(state, signal.feeling)
                 if signal.kind == "emergency" and signal.confidence >= 0.75:
                     decision, reason, source = (
                         SafetyDecision.EMERGENCY_PROTOCOL,

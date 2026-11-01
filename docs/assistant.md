@@ -74,6 +74,27 @@ replayed from a cache (Redis, a week). A lookup slower than 0.8 s, or a reply th
 not started after 1.5 s, gets one short filler ("Let me check that."); the model is also
 asked to say a few words before it looks something up.
 
+**Feeling.** The receptionist answers the person as well as the request, in three steps.
+*Hearing:* `app/conversation/mood.py` reads the caller's words against each language
+pack's `feelings`, notices when they have to keep repeating themselves, and takes a
+`feeling` from the safety check that already runs beside each reply (no extra request).
+A mood holds for some turns after the last sign of it, so someone grieving is not treated
+as fine for answering "Tuesday, please". *Thinking:* the model is told `how_they_seem`,
+with what to do about it, in the part of the prompt that changes each turn. *Speaking:*
+`app/voice/tts/delivery.py` turns the mood into a delivery. Pace and a breath between
+sentences work on every voice; ElevenLabs also takes a stability for each sentence and
+Azure a speaking style. Bulbul v4 Flash has no such control (`temperature` is ignored),
+so on Sarvam the pace and the breaths are all of it. Someone worried, sad or upset hears
+short kind words at once instead of "Okay," and a gentle goodbye. Emergencies are said
+clearly and steadily, a crisis gently.
+
+The mood changes how the receptionist talks and nothing she does: safety, identity and
+booking never read it. It comes from words only, never the sound of a voice, and it stays
+in memory for the call (`exclude=True`): it is an inference about a patient, so it is not
+saved to Redis, the transcript or the database, and it is not shown to staff. The only
+trace is `call_caller_mood_total`, a count by mood with no call or clinic on it.
+`CALLER_MOOD_ENABLED=false` turns all of it off.
+
 **Turn taking.** Deepgram Flux decides when the caller has finished (end of a thought,
 not a fixed silence): Flux English, or Flux Multilingual with the clinic's languages as
 hints. Gujarati keeps Nova 3 with a 500 ms endpoint. Clinic, provider, service and

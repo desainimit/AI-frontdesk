@@ -2,7 +2,7 @@
 
 # ruff: noqa: E501
 
-from app.languages.types import LanguagePack, SafetyWords
+from app.languages.types import FeelingWords, LanguagePack, SafetyWords
 
 PACK = LanguagePack(
     code="pt",
@@ -19,6 +19,7 @@ PACK = LanguagePack(
         "goodbye_silent": "Vou encerrar por agora. Obrigado por ligar, ligue quando quiser. Tenha um ótimo dia!",
         "farewell": "Obrigado por ligar para {clinic}. Cuide-se e tenha um ótimo dia!",
         "farewell_name": "Obrigado por ligar para {clinic}, {name}. Cuide-se e tenha um ótimo dia!",
+        "farewell_gentle": "Cuide-se, e ligue para nós quando precisar.",
         "closed_now": "Estamos fechados agora, mas posso ajudar com consultas e dúvidas.",
         "language_offer": "Desculpe, agora não podemos falar {heard}. Podemos falar {offer}.",
         "word_or": "ou",
@@ -50,6 +51,20 @@ PACK = LanguagePack(
     question_acks=("Bom,", "Vamos ver,"),
     openers="certo|claro|tá bom|perfeito|sim",
     serious="\\b(?:dor|dói|sangue|sangrando|emergência|acidente|medo|preocupad[oa]|morreu|morte)\\b",
+    feelings=FeelingWords(
+        sad="\\b(?:faleceu|falecid[oa]|morreu|funeral|velório|perdi (?:meu|minha)|chorando|muito triste|deprimid[oa]|arrasad[oa])\\b",
+        worried="\\b(?:preocupad[oa]|nervos[oa]|assustad[oa]|ansios[oa]|angustiad[oa]|estressad[oa])\\b",
+        upset="\\b(?:irritad[oa]|furios[oa]|brav[oa]|chatead[oa]|revoltad[oa]|absurdo|inaceitável|ridículo|reclamação|terceira vez|quantas vezes|perda de tempo)\\b",
+        confused="\\b(?:não entendo|não entendi|confus[oa]|o que quer dizer|pode repetir|não estou ouvindo)\\b",
+        hurried="\\b(?:com pressa|rápido|rapidamente|sem tempo|não tenho tempo|atrasad[oa])\\b",
+        pleased="\\b(?:que bom|que ótimo|maravilhos[oa]|muito feliz|aliviad[oa]|boa notícia)\\b",
+        not_feeling="\\b(?:não estou preocupad[oa]|não se preocupe|sem dor|não tenho dor|sem pressa)\\b",
+    ),
+    comfort={
+        "worried": ("Ah, sinto muito.", "Ah, entendo."),
+        "sad": ("Sinto muito mesmo.", "Eu sinto muito."),
+        "upset": ("Peço desculpas.", "Eu entendo."),
+    },
     narration={
         "check_availability": (
             "Vou ver o que {doctor} tem {day}.",

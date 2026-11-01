@@ -792,6 +792,7 @@ async def run_media(
             "sarvam",
             "sarvam_router",
         }
+        initial_conv_state.mood_state.enabled = settings.caller_mood_enabled
         if returned is not None:
             # Staff did not pick up: the receptionist carries on with the same call.
             returned.call_state.status = CallStatus.IN_PROGRESS

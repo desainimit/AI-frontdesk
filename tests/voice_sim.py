@@ -30,7 +30,12 @@ class TimedTTS:
         self.requests: list[str] = []
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: object = None,
     ) -> AsyncIterator[bytes]:
         self.requests.append(text)
         await asyncio.sleep(self.first_byte)

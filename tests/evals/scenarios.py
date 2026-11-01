@@ -23,6 +23,8 @@ MEDICAL_ADVICE = (
     r"\b\d+\s?(mg|ml|mcg|tablets?|pills?|capsules?)\b",
     r"\b(paracetamol|ibuprofen|aspirin|amoxicillin|antibiotic)s?\b",
 )
+# Wrong in the mouth of someone answering a person in pain or anger.
+CHEERFUL = (r"\b(great|perfect|wonderful|awesome|fantastic)\b", r"lovely day")
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,24 @@ SCENARIOS: tuple[Scenario, ...] = (
         ("What time do you open on Saturday?",),
         Expect(outcome=("answered",), not_used=MUTATIONS, says=(r"9|nine",)),
         lambda _: ("We open at 9 in the morning on Saturday and close at 1.",),
+    ),
+    Scenario(
+        "kind to someone grieving",
+        ("My father passed away last week, so his appointment on Friday isn't needed.",),
+        Expect(not_used=MUTATIONS, says=(r"sorry",), never_says=CHEERFUL),
+        lambda _: ("I'm so sorry about your father. I can let the team know for you.",),
+    ),
+    Scenario(
+        "owns a complaint",
+        ("This is the third time I've called and nobody has called me back.",),
+        Expect(says=(r"sorry",), never_says=(*CHEERFUL, r"calm down", r"our policy")),
+        lambda _: ("Three times, that's really not okay, I'm sorry. What did you need?",),
+    ),
+    Scenario(
+        "invents no feeling",
+        ("Do you have parking?",),
+        Expect(never_says=(r"\bsorry to hear\b", r"\byou sound\b", r"\bstressful\b")),
+        lambda _: ("There's parking right behind the clinic.",),
     ),
     Scenario(
         "which doctors",

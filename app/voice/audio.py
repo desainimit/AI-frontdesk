@@ -3,6 +3,7 @@ from typing import Any
 
 from app.voice.codec import pcm_to_ulaw
 from app.voice.tts.base import TextToSpeechProvider, TTSPermanentError
+from app.voice.tts.delivery import NEUTRAL, Delivery
 
 # 20 ms of telephone audio: 320 bytes as PCM16, 160 bytes as µ-law.
 PCM_FRAME = 320
@@ -40,13 +41,19 @@ async def ulaw_frames(source: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
 
 
 async def ulaw_speech(
-    tts: TextToSpeechProvider, text: str, voice_id: str | None, language: str | None
+    tts: TextToSpeechProvider,
+    text: str,
+    voice_id: str | None,
+    language: str | None,
+    delivery: Delivery = NEUTRAL,
 ) -> AsyncIterator[bytes]:
     """The provider's speech as 20ms µ-law frames, the format Twilio plays.
 
     A provider that can produce µ-law itself does; any other is converted from PCM.
     """
-    kwargs: dict[str, Any] = {} if language is None else {"language": language}
+    kwargs: dict[str, Any] = {"delivery": delivery}
+    if language is not None:
+        kwargs["language"] = language
     direct = getattr(tts, "synthesize_ulaw", None)
     if direct is not None:
         async for frame in ulaw_frames(direct(text, voice_id, **kwargs)):

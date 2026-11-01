@@ -59,6 +59,21 @@ class ClockWords:
 
 
 @dataclass(frozen=True)
+class FeelingWords:
+    """Regular-expression parts (alternatives, no outer group) for how a caller seems to
+    feel (app/conversation/mood.py). Each is this language's way of saying it."""
+
+    sad: str
+    worried: str
+    upset: str
+    confused: str
+    hurried: str
+    pleased: str
+    # The same words saying the opposite ("no worries", "चिंता नहीं"), taken out first.
+    not_feeling: str
+
+
+@dataclass(frozen=True)
 class LanguagePack:
     code: str
     # The fixed lines the server says or writes itself (app/ai/wording.py).
@@ -72,6 +87,9 @@ class LanguagePack:
     openers: str
     # Words of someone hurt or upset, after which no breezy acknowledgement is said.
     serious: str
+    feelings: FeelingWords
+    # Said at once to someone worried, sad or upset, by mood (app/voice/acknowledge.py).
+    comfort: dict[str, tuple[str, ...]]
     # What is said while a tool runs, by tool.
     narration: dict[str, tuple[str, ...]]
     # Putting a caller through to a person (app/safety/handover_messages.py).

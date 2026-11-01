@@ -2,7 +2,7 @@
 
 # ruff: noqa: E501
 
-from app.languages.types import ClockWords, LanguagePack, SafetyWords
+from app.languages.types import ClockWords, FeelingWords, LanguagePack, SafetyWords
 
 PACK = LanguagePack(
     code="hi-Latn",
@@ -19,6 +19,7 @@ PACK = LanguagePack(
         "goodbye_silent": "Abhi ke liye call rakh rahe hain. Call karne ke liye dhanyavaad, kabhi bhi dobara call karein. Aapka din shubh ho!",
         "farewell": "{clinic} ko call karne ke liye dhanyavaad. Apna khayal rakhiye, aapka din shubh ho!",
         "farewell_name": "{name} ji, {clinic} ko call karne ke liye dhanyavaad. Apna khayal rakhiye, aapka din shubh ho!",
+        "farewell_gentle": "Zaroorat ho to kabhi bhi call kijiye. Apna dhyan rakhiye.",
         "closed_now": "Abhi clinic band hai, par appointment aur sawaalon mein madad ho sakti hai.",
         "language_offer": "Maaf kijiye, abhi {heard} mein baat nahi ho payegi. Hum {offer} mein baat kar sakte hain.",
         "word_or": "ya",
@@ -50,6 +51,20 @@ PACK = LanguagePack(
     question_acks=("Ji,", "Achha,"),
     openers="ji haan|haan ji|ji zaroor|zaroor|theek hai|achha|accha|ji",
     serious="\\b(?:dard|khoon|emergency|behosh)\\b",
+    feelings=FeelingWords(
+        sad="\\b(?:guzar gaye|guzar gayi|nahi rahe|dehant|maut|ro rahi|ro raha|bahut dukhi|udaas)\\b",
+        worried="\\b(?:chinta|fikar|fikr|ghabra\\w*|dar lag\\w*|dar raha|dar rahi|takleef|pareshan|tension)\\b",
+        upset="\\b(?:gussa|naraz|naaraz|tang aa\\w*|bakwas|bekaar|bekar|had hai|shikayat|teesri baar|kitni baar|faltu)\\b",
+        confused="\\b(?:samajh nahi|samjha nahi|samjhi nahi|kya matlab|phir se bolo|dobara bolo|sunai nahi)\\b",
+        hurried="\\b(?:jaldi|time nahi|samay nahi|der ho rahi)\\b",
+        pleased="\\b(?:bahut dhanyavad|bahut shukriya|bahut accha|bahut khushi|khush|rahat mili|theek ho gaya|theek ho gayi)\\b",
+        not_feeling="\\b(?:chinta nahi|koi chinta nahi|dard nahi|jaldi nahi|tension nahi|tension mat|koi tension nahi)\\b",
+    ),
+    comfort={
+        "worried": ("Arre, yeh sunkar dukh hua.", "Achha, samajh gayi."),
+        "sad": ("Oh, yeh sunkar bahut dukh hua.", "Mujhe bahut afsos hai."),
+        "upset": ("Maaf kijiye, aapko takleef hui.", "Ji, main samajh rahi hoon."),
+    },
     narration={
         "check_availability": (
             "Chaliye, dekhte hain {day} {doctor} ke paas kya khaali hai.",

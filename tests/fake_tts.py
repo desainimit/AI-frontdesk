@@ -33,7 +33,12 @@ class MockTTSProvider:
         return self._name
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: object = None,
     ) -> AsyncIterator[bytes]:
         self.synthesize_call_count += 1
         self.last_language = language

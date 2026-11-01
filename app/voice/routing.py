@@ -21,6 +21,7 @@ from app.voice.stt.base import (
 )
 from app.voice.stt.utterance import UtteranceSTTStream
 from app.voice.tts.base import TextToSpeechProvider, TTSError
+from app.voice.tts.delivery import NEUTRAL, Delivery
 
 logger = logging.getLogger(__name__)
 
@@ -109,13 +110,18 @@ class RoutedTTSProvider:
         return "language_router"
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         gujarati = normalize_language(language or "") == "gu"
         provider = self.azure if gujarati else self.elevenlabs
         # An ElevenLabs voice ID must never be sent to Azure.
         async for chunk in provider.synthesize(
-            text, None if gujarati else voice_id, language=language
+            text, None if gujarati else voice_id, language=language, delivery=delivery
         ):
             yield chunk
 
@@ -129,15 +135,21 @@ class RoutedTTSProvider:
             await warm_up(voice_id, language=language)
 
     async def synthesize_ulaw(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         gujarati = normalize_language(language or "") == "gu"
         source = None if gujarati else getattr(self.elevenlabs, "synthesize_ulaw", None)
         if source is not None:
-            async for chunk in source(text, voice_id, language=language):
+            async for chunk in source(text, voice_id, language=language, delivery=delivery):
                 yield chunk
             return
-        async for frame in pcm_frames(self.synthesize(text, voice_id, language=language)):
+        speech = self.synthesize(text, voice_id, language=language, delivery=delivery)
+        async for frame in pcm_frames(speech):
             yield pcm_to_ulaw(frame)
 
     async def health(self) -> bool:
@@ -385,12 +397,19 @@ class SarvamRouterTTSProvider:
         return self.elevenlabs_model in registry_language(language).elevenlabs_models
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         started = False
         if not self._sarvam(language):
             try:
-                async for chunk in self.elevenlabs.synthesize(text, voice_id, language=language):
+                async for chunk in self.elevenlabs.synthesize(
+                    text, voice_id, language=language, delivery=delivery
+                ):
                     started = True
                     yield chunk
                 return
@@ -398,12 +417,16 @@ class SarvamRouterTTSProvider:
                 if started or not self._sarvam_speaks(language):
                     raise
                 logger.warning("elevenlabs_voice_failed_over", extra={"reason": error.code})
-            async for chunk in self.sarvam.synthesize(text, None, language=language):
+            async for chunk in self.sarvam.synthesize(
+                text, None, language=language, delivery=delivery
+            ):
                 yield chunk
             return
         try:
             # The clinic's ElevenLabs voice ID means nothing to Sarvam.
-            async for chunk in self.sarvam.synthesize(text, None, language=language):
+            async for chunk in self.sarvam.synthesize(
+                text, None, language=language, delivery=delivery
+            ):
                 started = True
                 yield chunk
             return
@@ -411,7 +434,9 @@ class SarvamRouterTTSProvider:
             if started or not self._elevenlabs_speaks(language):
                 raise
             logger.warning("sarvam_voice_failed_over", extra={"reason": error.code})
-        async for chunk in self.elevenlabs.synthesize(text, voice_id, language=language):
+        async for chunk in self.elevenlabs.synthesize(
+            text, voice_id, language=language, delivery=delivery
+        ):
             yield chunk
 
     @property
@@ -427,16 +452,22 @@ class SarvamRouterTTSProvider:
             await warm_up(None if sarvam else voice_id, language=language)
 
     async def synthesize_ulaw(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         source = (
             None if self._sarvam(language) else getattr(self.elevenlabs, "synthesize_ulaw", None)
         )
         if source is not None:
-            async for chunk in source(text, voice_id, language=language):
+            async for chunk in source(text, voice_id, language=language, delivery=delivery):
                 yield chunk
             return
-        async for frame in pcm_frames(self.synthesize(text, voice_id, language=language)):
+        speech = self.synthesize(text, voice_id, language=language, delivery=delivery)
+        async for frame in pcm_frames(speech):
             yield pcm_to_ulaw(frame)
 
     async def health(self) -> bool:

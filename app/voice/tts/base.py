@@ -9,6 +9,7 @@ from app.events.providers import (
     RateLimitedProviderError,
     TransientProviderError,
 )
+from app.voice.tts.delivery import NEUTRAL, Delivery
 
 
 class TTSError(ProviderError):
@@ -49,7 +50,12 @@ class TextToSpeechProvider(Protocol):
     def name(self) -> str: ...
 
     def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         """Stream raw audio chunks (PCM16 8000Hz mono)."""
         ...

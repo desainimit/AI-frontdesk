@@ -184,7 +184,12 @@ class FakeTTS:
         return self._name
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: object = None,
     ) -> AsyncIterator[bytes]:
         self.calls.append((voice_id, language))
         if self.fail:

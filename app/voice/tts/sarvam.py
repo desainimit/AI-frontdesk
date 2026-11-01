@@ -36,6 +36,7 @@ from app.voice.tts.base import (
     TTSTimeoutError,
     TTSTransientError,
 )
+from app.voice.tts.delivery import NEUTRAL, Delivery, paced
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,8 @@ SOCKET_URL = "wss://api.sarvam.ai/text-to-speech/ws"
 PACE: dict[str, float] = {"slow": 0.8, "normal": 0.9, "fast": 1.0, "very_fast": 1.1}
 PACE_V4: dict[str, float] = {"slow": 0.85, "normal": 0.95, "fast": 1.05, "very_fast": 1.15}
 V4_MODEL = "bulbul:v4-flash"
+# What Bulbul v3 and v4 Flash accept for pace.
+MIN_PACE, MAX_PACE = 0.5, 2.0
 # Bulbul v4 Flash's voices, used when a connection names none.
 V4_VOICES: dict[str, str] = {
     "hi": "ishita_enhi_customer",
@@ -127,7 +130,12 @@ class SarvamTTSProvider:
         return code
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         if not self._key.get_secret_value():
             raise TTSPermanentError("Sarvam API key is not configured")
@@ -137,10 +145,11 @@ class SarvamTTSProvider:
         speaker = voice_id or self._speaker(language)
         # Bulbul reads "!" with force; a receptionist does not raise her voice.
         text = text.replace("!", ".")
+        pace = paced(self._pace, delivery, MIN_PACE, MAX_PACE)
         if self.streaming:
             started = False
             try:
-                async for chunk in self._stream(text[:MAX_CHARACTERS], code, speaker):
+                async for chunk in self._stream(text[:MAX_CHARACTERS], code, speaker, pace):
                     started = True
                     yield chunk
                 return
@@ -150,7 +159,7 @@ class SarvamTTSProvider:
                     raise
                 self.streaming = False
                 logger.warning("sarvam_voice_stream_unavailable", extra={"reason": error.code})
-        async for chunk in self._rest(text, code, speaker):
+        async for chunk in self._rest(text, code, speaker, pace):
             yield chunk
 
     async def _open(self) -> Any:
@@ -182,14 +191,14 @@ class SarvamTTSProvider:
             await _close(socket)
         return await self._open(), False
 
-    def _messages(self, text: str, code: str, speaker: str) -> list[str]:
+    def _messages(self, text: str, code: str, speaker: str, pace: float) -> list[str]:
         config = {
             "language_code": code,
             # The name Sarvam's earlier releases read; both say the same.
             "target_language_code": code,
             "speaker": speaker,
             "model": self.model,
-            "pace": self._pace,
+            "pace": pace,
             "speech_sample_rate": 8000,
             "output_audio_codec": "linear16",
             "min_buffer_size": MIN_BUFFER,
@@ -200,12 +209,14 @@ class SarvamTTSProvider:
             json.dumps({"type": "flush"}),
         ]
 
-    async def _stream(self, text: str, code: str, speaker: str) -> AsyncIterator[bytes]:
+    async def _stream(
+        self, text: str, code: str, speaker: str, pace: float
+    ) -> AsyncIterator[bytes]:
         socket, reused = await self._socket()
         finished = False
         try:
             try:
-                for message in self._messages(text, code, speaker):
+                for message in self._messages(text, code, speaker, pace):
                     await socket.send(message)
             except (ConnectionClosed, OSError):
                 if not reused:
@@ -213,7 +224,7 @@ class SarvamTTSProvider:
                 # Closed by Sarvam while it waited: one fresh socket, once.
                 await _close(socket)
                 socket = await self._open()
-                for message in self._messages(text, code, speaker):
+                for message in self._messages(text, code, speaker, pace):
                     await socket.send(message)
             odd = b""
             while True:
@@ -256,14 +267,14 @@ class SarvamTTSProvider:
                 # must not reach the next sentence.
                 await _close(socket)
 
-    async def _rest(self, text: str, code: str, speaker: str) -> AsyncIterator[bytes]:
+    async def _rest(self, text: str, code: str, speaker: str, pace: float) -> AsyncIterator[bytes]:
         body = {
             "text": text[:MAX_CHARACTERS],
             "language_code": code,
             "target_language_code": code,
             "speaker": speaker,
             "model": self.model,
-            "pace": self._pace,
+            "pace": pace,
             "speech_sample_rate": 8000,
             "output_audio_codec": "wav",
         }

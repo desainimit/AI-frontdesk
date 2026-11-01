@@ -4,6 +4,7 @@ from uuid import UUID
 from app.conversation.confirmation import confirmation_answer
 from app.conversation.language import asked_for_language, observe_language
 from app.conversation.locales import LanguagePolicy
+from app.conversation.mood import note_turn
 from app.conversation.redaction import redact_verification_secrets
 from app.conversation.state import (
     ActiveFlowState,
@@ -24,7 +25,8 @@ CLEAR_SENTENCE_WORDS = 4
 
 class ConversationStateManager:
     """What the server itself keeps track of between turns: the language, the
-    transcript, and whether a plain yes or no answers a question it asked.
+    transcript, how the caller seems, and whether a plain yes or no answers a question
+    it asked.
 
     What the person wants is the model's job; nothing here guesses it from keywords.
     """
@@ -79,9 +81,11 @@ class ConversationStateManager:
             return
 
         now = datetime.now(UTC)
+        before = state.last_caller_utterance
         state.utterance_count += 1
         state.last_caller_utterance = redact_verification_secrets(clean_text)
         state.updated_at = now
+        note_turn(state, state.last_caller_utterance, before)
 
         # 1. Update Language & Code-Switching Detection
         cls._update_language(

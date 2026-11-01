@@ -113,8 +113,11 @@ class ElevenLabsSocket:
             self._socket = cast(SpeechSocket, socket)
             self._reader = asyncio.create_task(self._read(self._socket))
 
-    async def speak(self, text: str) -> AsyncGenerator[bytes]:
-        """The audio of one sentence, as it arrives."""
+    async def speak(
+        self, text: str, voice_settings: Mapping[str, float] | None = None
+    ) -> AsyncGenerator[bytes]:
+        """The audio of one sentence, as it arrives. Settings belong to a context, so
+        each sentence can be said differently on the same socket."""
         if not text.strip():
             return
         async with self._slots:
@@ -126,7 +129,11 @@ class ElevenLabsSocket:
             heard = False
             try:
                 await self._send(
-                    {"text": " ", "context_id": context, "voice_settings": self._voice_settings}
+                    {
+                        "text": " ",
+                        "context_id": context,
+                        "voice_settings": dict(voice_settings or self._voice_settings),
+                    }
                 )
                 await self._send({"text": text.strip() + " ", "context_id": context, "flush": True})
                 await self._send({"context_id": context, "close_context": True})

@@ -2,7 +2,7 @@
 
 # ruff: noqa: E501
 
-from app.languages.types import LanguagePack, SafetyWords
+from app.languages.types import FeelingWords, LanguagePack, SafetyWords
 
 PACK = LanguagePack(
     code="de",
@@ -19,6 +19,7 @@ PACK = LanguagePack(
         "goodbye_silent": "Ich lege jetzt auf. Danke für Ihren Anruf, rufen Sie gern jederzeit wieder an. Einen schönen Tag noch!",
         "farewell": "Danke für Ihren Anruf bei {clinic}. Passen Sie auf sich auf, und einen schönen Tag noch!",
         "farewell_name": "Danke für Ihren Anruf bei {clinic}, {name}. Passen Sie auf sich auf, und einen schönen Tag noch!",
+        "farewell_gentle": "Rufen Sie uns jederzeit an. Alles Gute für Sie.",
         "closed_now": "Wir haben gerade geschlossen, aber ich helfe Ihnen gern bei Terminen und Fragen.",
         "language_offer": "Entschuldigung, {heard} sprechen wir im Moment nicht. Wir können {offer} sprechen.",
         "word_or": "oder",
@@ -50,6 +51,20 @@ PACK = LanguagePack(
     question_acks=("Also,", "Mal sehen,"),
     openers="okay|gut|alles klar|klar|ja|gerne",
     serious="\\b(?:schmerz\\w*|tut weh|blut\\w*|notfall|unfall|angst|sorgen|gestorben|tod)\\b",
+    feelings=FeelingWords(
+        sad="\\b(?:verstorben|beerdigung|trauer\\w*|weine|sehr traurig|deprimiert|am boden zerstört)\\b",
+        worried="\\b(?:besorgt|ängstlich|nervös|panik|gestresst|mache mir sorgen)\\b",
+        upset="\\b(?:wütend|sauer|verärgert|genervt|frustriert|unverschämt|inakzeptabel|lächerlich|beschwerde|beschweren|zum dritten mal|wie oft|zeitverschwendung)\\b",
+        confused="\\b(?:verstehe nicht|nicht verstanden|verwirrt|was meinen sie|wiederholen|höre sie nicht)\\b",
+        hurried="\\b(?:eilig|in eile|schnell|keine zeit|bin spät dran|verspäte mich)\\b",
+        pleased="\\b(?:herzlichen dank|wunderbar|großartig|fantastisch|sehr froh|sehr glücklich|erleichtert|gute nachricht\\w*)\\b",
+        not_feeling="\\b(?:keine sorge|keine sorgen|keine angst|keine schmerzen|nicht eilig|keine eile)\\b",
+    ),
+    comfort={
+        "worried": ("Oh, das tut mir leid.", "Ah, verstehe."),
+        "sad": ("Das tut mir sehr leid.", "Oh, das tut mir wirklich leid."),
+        "upset": ("Das tut mir leid.", "Ich verstehe Sie."),
+    },
     narration={
         "check_availability": (
             "Ich schaue, was {doctor} {day} frei hat.",

@@ -1,11 +1,15 @@
 """Bounded semantic review for wording that deterministic rules cannot recognize."""
 
 import json
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.ai.llm.base import LLMMessage, LLMProvider, LLMRequest
+from app.conversation.state import Mood
+
+Feeling = Literal["neutral", "pleased", "hurried", "confused", "upset", "worried", "sad"]
+FEELINGS = frozenset(mood.value for mood in Mood)
 
 
 class SafetySignal(BaseModel):
@@ -13,6 +17,14 @@ class SafetySignal(BaseModel):
     kind: Literal["emergency", "urgent", "human", "none", "uncertain"]
     confidence: float = Field(ge=0, le=1)
     reason_code: Literal["medical", "self_harm", "danger", "human_request", "none", "unclear"]
+    # Read here because this request is made anyway; it decides nothing about safety.
+    feeling: Feeling = "neutral"
+
+    @field_validator("feeling", mode="before")
+    @classmethod
+    def known_feeling(cls, value: Any) -> Any:
+        # An odd feeling must not cost the safety reading it came with.
+        return value if isinstance(value, str) and value in FEELINGS else "neutral"
 
 
 class SafetyClassifier(Protocol):
@@ -38,7 +50,9 @@ class LLMSafetyClassifier:
                     "from current "
                     "danger. Use 'uncertain' for possible symptoms with weak evidence. "
                     "Return only the required structured fields; reason_code is a broad category, "
-                    "never a diagnosis. Never provide advice.",
+                    "never a diagnosis. Never provide advice. Separately, feeling is how the "
+                    "person seems from their words alone, in any language: neutral unless "
+                    "they clearly show it. It never changes kind.",
                 ),
                 LLMMessage(
                     "user",

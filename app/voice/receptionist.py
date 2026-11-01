@@ -21,8 +21,9 @@ from app.audit.events import AuditAction
 from app.calls.service import CallService
 from app.conversation.backchannel import is_closing, is_line_check, says_farewell, wants_to_end
 from app.conversation.manager import ConversationStateManager
+from app.conversation.mood import fresh
 from app.conversation.promises import announces_lookup
-from app.conversation.state import ConversationState, SafetyDecision, TranscriptTurn
+from app.conversation.state import ConversationState, Mood, SafetyDecision, TranscriptTurn
 from app.conversation.store import ConversationStateStore
 from app.core.database.rls import set_tenant_scope
 from app.core.errors import ApplicationError
@@ -33,12 +34,19 @@ from app.safety import handover
 from app.safety.messages import transfer_failed_message
 from app.safety.transfer import TransferError, hang_up, transfer_call
 from app.tickets.service import open_ticket
-from app.voice.acknowledge import acknowledgement, after_acknowledgement, all_acknowledgements
+from app.voice.acknowledge import (
+    acknowledgement,
+    after_acknowledgement,
+    all_acknowledgements,
+    all_comforts,
+    comforting,
+)
 from app.voice.metrics import VoiceMetrics
 from app.voice.narration import narration
 from app.voice.pipeline import Speech, VoicePipeline
 from app.voice.stt.base import TranscriptionResult
 from app.voice.tts.base import TTSError
+from app.voice.tts.delivery import CLEAR, GENTLE, NEUTRAL, WARM, Delivery, for_mood
 from app.voice.twilio import TwilioCredentials
 
 logger = logging.getLogger(__name__)
@@ -112,6 +120,8 @@ class CallReceptionist:
         self._acks = 0
         self._last_ack: str | None = None
         self._warming: asyncio.Task[None] | None = None
+        # The mood last counted, so a mood that lasts several turns is counted once.
+        self._counted_mood = Mood.NEUTRAL
 
     async def reply(self, result: TranscriptionResult) -> None:
         if self.pipeline is None or not result.is_final or not result.text.strip():
@@ -144,8 +154,40 @@ class CallReceptionist:
             return
         self._asked_again = False
         await self._tell_unavailable_language()
-        ack = acknowledgement(self.state.language, result.text, self._acks, self._last_ack)
+        ack = self._acknowledgement(result.text)
         await self._respond(self.engine.run(self.session, self.state, result.text), acknowledge=ack)
+
+    def _acknowledgement(self, text: str) -> str | None:
+        """What is said the moment they stop; the model is told of any kind words."""
+        state, mood = self.state, self.state.mood_state
+        ack = acknowledgement(
+            state.language, text, self._acks, self._last_ack, mood.current, fresh=fresh(state)
+        )
+        if ack is not None and comforting(mood.current):
+            mood.comforted_with = ack
+        return ack
+
+    def _delivery(self) -> Delivery:
+        """How the receptionist sounds now. Asked for each sentence, so an alarm or a
+        mood read during the reply is in the voice from the next sentence on."""
+        mood, safety = self.state.mood_state, self.state.safety_state
+        if not mood.enabled:
+            return NEUTRAL
+        if safety.decision == SafetyDecision.EMERGENCY_PROTOCOL:
+            return GENTLE if safety.reason == "self_harm" else CLEAR
+        return for_mood(mood.current)
+
+    def _short_line_delivery(self) -> Delivery:
+        """For the short lines replayed from the phrase cache. Only moods with their own
+        recordings use them, so that nothing keeps a caller waiting for a first take."""
+        return self._delivery() if comforting(self.state.mood_state.current) else NEUTRAL
+
+    def _count_mood(self) -> None:
+        mood = self.state.mood_state.current
+        if mood is not self._counted_mood:
+            self._counted_mood = mood
+            if mood is not Mood.NEUTRAL:
+                self.metrics.record_caller_mood(mood.value)
 
     async def _tell_unavailable_language(self) -> None:
         """Once, before the reply: this clinic does not speak the language they used."""
@@ -181,9 +223,14 @@ class CallReceptionist:
         if pipeline is None or pipeline.phrases is None:
             return
 
+        language = self.state.language
+        lines = [(line, NEUTRAL) for line in all_acknowledgements(language)]
+        if self.state.mood_state.enabled:
+            lines += all_comforts(language)
+
         async def warm() -> None:
-            for line in all_acknowledgements(self.state.language):
-                speech = await pipeline.prepare(line, cache=True)
+            for line, delivery in lines:
+                speech = await pipeline.prepare(line, cache=True, delivery=delivery)
                 try:
                     async for _ in speech.frames():
                         pass
@@ -210,14 +257,19 @@ class CallReceptionist:
         Said at once, without waiting for the model: a goodbye needs no thinking.
         """
         name = self.state.caller_name
+        mood = self.state.mood_state
+        # "Have a lovely day!" is the wrong thing to say to someone who is grieving.
+        gentle = comforting(mood.current)
+        key = "farewell_gentle" if gentle else "farewell_name" if name else "farewell"
         line = spoken(
             self.state.language,
-            "farewell_name" if name else "farewell",
+            key,
             clinic=self.session.configuration.clinic.name,
             name=name or "",
         )
         self.state.end_requested = True
-        await self._respond(self._lines(line), fillers=False)
+        warm = WARM if mood.enabled and not gentle else self._delivery()
+        await self._respond(self._lines(line), fillers=False, delivery=warm)
 
     @staticmethod
     async def _lines(*texts: str) -> AsyncIterator[Event]:
@@ -268,6 +320,7 @@ class CallReceptionist:
         *,
         fillers: bool = True,
         acknowledge: str | None = None,
+        delivery: Delivery | None = None,
     ) -> None:
         pipeline = self.pipeline
         if pipeline is None:
@@ -291,10 +344,16 @@ class CallReceptionist:
 
         async def play() -> None:
             nonlocal failed
+            last: Speech | None = None
             while (speech := await queue.get()) is not None:
                 try:
+                    # A breath between sentences said gently; a caller can speak into it.
+                    breath = last.beat_after if last is not None else 0.0
+                    if breath and not await pipeline.pause(breath):
+                        return
                     if not await pipeline.play(speech, follow_on=True):
                         return
+                    last = speech
                 except TTSError as error:
                     # The speech service failed on this sentence. The call goes on: the
                     # caller can say it again, and the next reply may get through.
@@ -309,8 +368,11 @@ class CallReceptionist:
                     )
                     return
 
-        async def enqueue(text: str, *, record: bool = True, cache: bool = False) -> None:
-            speech = await pipeline.prepare(text, cache=cache)
+        async def enqueue(
+            text: str, *, record: bool = True, cache: bool = False, how: Delivery | None = None
+        ) -> None:
+            said_as = how or delivery or self._delivery()
+            speech = await pipeline.prepare(text, cache=cache, delivery=said_as)
             items.append((speech, record))
             queue.put_nowait(speech)
 
@@ -322,7 +384,7 @@ class CallReceptionist:
                 line = after_acknowledgement(line, self.state.language)
             if line and line not in self._said_lines:
                 self._said_lines.add(line)
-                await enqueue(line, record=False, cache=True)
+                await enqueue(line, record=False, cache=True, how=self._short_line_delivery())
 
         # The reply is written in the background so the first sentence can be spoken
         # while the next is still on its way.
@@ -357,7 +419,12 @@ class CallReceptionist:
                             acked = True
                             self._acks += 1
                             self._last_ack = acknowledge
-                            await enqueue(acknowledge, record=False, cache=True)
+                            await enqueue(
+                                acknowledge,
+                                record=False,
+                                cache=True,
+                                how=self._short_line_delivery(),
+                            )
                         continue
                     fill_at = None
                     await say_filler()
@@ -385,7 +452,7 @@ class CallReceptionist:
                                 speech.cancel()
                         items = [(speech, record) for speech, record in items if speech.played]
                         queue = asyncio.Queue()
-                        alarm = await pipeline.prepare(event.text)
+                        alarm = await pipeline.prepare(event.text, delivery=self._delivery())
                         items.append((alarm, True))
                         await pipeline.play(alarm)
                         player = asyncio.create_task(play())
@@ -429,6 +496,7 @@ class CallReceptionist:
             for speech, _ in items:
                 speech.cancel()
             self._remember(items, finished, pipeline.interrupted_at, failed)
+            self._count_mood()
             with suppress(Exception):
                 await self.store.save(self.state, self.store_ttl_seconds)
             first_audio = self._first_audio(items)
@@ -583,7 +651,9 @@ class CallReceptionist:
         except TransferError:
             self.metrics.record_human_transfer("failed")
             self._carry_on()
-            await pipeline.speak(transfer_failed_message(self.state.language))
+            await pipeline.speak(
+                transfer_failed_message(self.state.language), delivery=self._delivery()
+            )
             await self._audit(AuditAction.HUMAN_TRANSFER_FAILED)
             return
         safety.transfer_confirmed = True

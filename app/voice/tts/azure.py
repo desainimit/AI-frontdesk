@@ -15,7 +15,16 @@ from app.voice.tts.base import (
     TTSTimeoutError,
     TTSTransientError,
 )
+from app.voice.tts.delivery import NEUTRAL, Delivery
 from app.voice.tts.speed import AZURE_RATE
+
+
+def _rate(base: str, delivery: Delivery) -> str:
+    """The <prosody rate> for this delivery, as a share of the voice's own pace."""
+    if delivery.pace == 1.0:
+        return base
+    percent = round(((100 + int(base.rstrip("%") or 0)) * delivery.pace) - 100)
+    return f"{percent:+d}%" if percent else ""
 
 
 class AzureTTSProvider:
@@ -64,7 +73,12 @@ class AzureTTSProvider:
             self._client = None
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         secret = self._speech_key.get_secret_value()
         if not secret:
@@ -96,11 +110,16 @@ class AzureTTSProvider:
         }
         # Escape XML characters in speech text
         escaped = escape(text)
-        rate = AZURE_RATE[self.speed]
+        rate = _rate(AZURE_RATE[self.speed], delivery)
         if rate:
             escaped = f"<prosody rate={quoteattr(rate)}>{escaped}</prosody>"
+        if delivery.azure_style:
+            # A voice without this style ignores the element and speaks as usual.
+            style = quoteattr(delivery.azure_style)
+            escaped = f"<mstts:express-as style={style}>{escaped}</mstts:express-as>"
         ssml = (
-            f"<speak version='1.0' xml:lang={quoteattr(voice_locale)}>"
+            "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "
+            f"xmlns:mstts='https://www.w3.org/2001/mstts' xml:lang={quoteattr(voice_locale)}>"
             f"<voice xml:lang={quoteattr(voice_locale)} name={quoteattr(target_voice)}>"
             f"{escaped}</voice>"
             f"</speak>"

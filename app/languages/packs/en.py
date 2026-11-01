@@ -2,7 +2,7 @@
 
 # ruff: noqa: E501
 
-from app.languages.types import LanguagePack, SafetyWords
+from app.languages.types import FeelingWords, LanguagePack, SafetyWords
 
 PACK = LanguagePack(
     code="en",
@@ -37,6 +37,7 @@ PACK = LanguagePack(
         "goodbye_silent": "Okay, I'll let you go for now. Call back any time, and have a lovely day!",
         "farewell": "Thanks so much for calling {clinic}. Take care, and have a lovely day!",
         "farewell_name": "Thanks so much for calling {clinic}, {name}. Take care, and have a lovely day!",
+        "farewell_gentle": "Please take care of yourself, and call us any time you need us.",
         "closed_now": "Our clinic is closed at the moment, but I can still help you with appointments and questions.",
         "language_offer": "I'm sorry, we can't speak {heard} at the moment. We can speak in {offer}.",
         "word_or": "or",
@@ -50,6 +51,20 @@ PACK = LanguagePack(
     question_acks=("Mm,", "So,", "Let's see,"),
     openers="sure|okay|ok|alright|all right|got it|of course|no problem|perfect|great|absolutely|certainly|right|mm-hmm|mm|so|sounds good|lovely",
     serious="\\b(?:pain|hurt|hurts|bleed|bleeding|emergency|accident|scared|worried|died|death|can't breathe|chest|faint|fainted|unconscious|suicid\\w*)\\b",
+    feelings=FeelingWords(
+        sad="\\b(?:passed away|passed on|died|funeral|miscarriage|bereave\\w*|crying|heartbroken|devastated|depressed|so sad|lost my (?:husband|wife|mother|mum|mom|father|dad|son|daughter|baby|child|brother|sister))\\b",
+        worried="\\b(?:worried|anxious|nervous|scared|afraid|frightened|panick\\w*|stressed|concerned|can't sleep|getting worse)\\b",
+        upset="\\b(?:angry|furious|annoyed|frustrat\\w*|fed up|ridiculous|unacceptable|disgusting|useless|waste of (?:my )?time|not happy|very unhappy|complain\\w*|(?:nobody|no one) (?:called|helped|answered)|third time|how many times|sick of|this is a joke)\\b",
+        confused="\\b(?:don't understand|didn't understand|not sure what|confused|what do you mean|can you repeat|say that again|can't hear|hard of hearing|lost me)\\b",
+        hurried="\\b(?:in a hurry|in a rush|quickly|quick question|running late|don't have (?:much )?time|short on time|make it quick|between meetings)\\b",
+        pleased="\\b(?:thank you so much|thanks so much|you've been (?:great|so helpful|wonderful|lovely)|that's (?:great|wonderful|amazing|fantastic)|so (?:happy|glad|relieved)|wonderful news|good news|feeling better|all clear)\\b",
+        not_feeling="\\b(?:no worries|not worried|don't worry|not in pain|no pain|not scared|no rush|no hurry|not urgent|not upset|not sad)\\b",
+    ),
+    comfort={
+        "worried": ("Oh, I'm sorry to hear that.", "Oh, I see."),
+        "sad": ("Oh, I'm so sorry.", "I'm so sorry."),
+        "upset": ("I'm sorry about that.", "I hear you."),
+    },
     narration={
         "check_availability": (
             "Let me see what {doctor} has {day}.",

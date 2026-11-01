@@ -74,6 +74,11 @@ class VoiceMetrics:
             if meter
             else None
         )
+        self.caller_mood_total: Counter | None = (
+            meter.create_counter("call_caller_mood_total", description="Caller moods met on calls")
+            if meter
+            else None
+        )
         self.human_transfer_total: Counter | None = (
             meter.create_counter("human_transfer_total", description="Human escalation outcomes")
             if meter
@@ -158,6 +163,11 @@ class VoiceMetrics:
     def record_interruption(self) -> None:
         if self.call_interruption_total:
             self.call_interruption_total.add(1)
+
+    def record_caller_mood(self, mood: str) -> None:
+        """How often each mood is met, in total: never tied to a call or a clinic."""
+        if self.caller_mood_total:
+            self.caller_mood_total.add(1, {"mood": mood})
 
     def record_emergency(self, source: str) -> None:
         if self.emergency_detection_total:

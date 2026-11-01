@@ -18,6 +18,7 @@ from app.voice.tts.base import (
     TTSTimeoutError,
     TTSTransientError,
 )
+from app.voice.tts.delivery import NEUTRAL, Delivery, paced
 from app.voice.tts.elevenlabs_stream import ElevenLabsSocket
 from app.voice.tts.speed import ELEVENLABS_SPEED
 
@@ -27,6 +28,8 @@ logger = logging.getLogger(__name__)
 SOCKET_MODELS = frozenset({"eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_multilingual_v2"})
 # A little less stable than the default sounds livelier and less read-out.
 VOICE_SETTINGS = {"stability": 0.45, "similarity_boost": 0.75}
+# What ElevenLabs accepts for voice_settings.speed.
+MIN_SPEED, MAX_SPEED = 0.7, 1.2
 
 
 class ElevenLabsTTSProvider:
@@ -81,6 +84,16 @@ class ElevenLabsTTSProvider:
             self._client = httpx.AsyncClient(timeout=self.timeout_seconds)
         return self._client
 
+    def _settings(self, delivery: Delivery) -> dict[str, float]:
+        """The voice settings for one sentence."""
+        if delivery == NEUTRAL:
+            return self.voice_settings
+        return {
+            **self.voice_settings,
+            "stability": delivery.stability or self.voice_settings["stability"],
+            "speed": paced(self.voice_settings["speed"], delivery, MIN_SPEED, MAX_SPEED),
+        }
+
     def _secret(self) -> str:
         secret = self._api_key.get_secret_value()
         if not secret:
@@ -133,7 +146,12 @@ class ElevenLabsTTSProvider:
             )
 
     async def synthesize_ulaw(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         """µ-law 8 kHz audio, the format Twilio plays, over the call's WebSocket."""
         if not text.strip():
@@ -141,7 +159,8 @@ class ElevenLabsTTSProvider:
         if not self.socket_failed:
             started = False
             try:
-                async for chunk in self._speech_socket(voice_id, language).speak(text):
+                socket = self._speech_socket(voice_id, language)
+                async for chunk in socket.speak(text, self._settings(delivery)):
                     started = True
                     yield chunk
                 return
@@ -157,17 +176,28 @@ class ElevenLabsTTSProvider:
         from app.voice.audio import pcm_frames
         from app.voice.codec import pcm_to_ulaw
 
-        async for frame in pcm_frames(self.synthesize(text, voice_id, language=language)):
+        speech = self.synthesize(text, voice_id, language=language, delivery=delivery)
+        async for frame in pcm_frames(speech):
             yield pcm_to_ulaw(frame)
 
     async def synthesize(
-        self, text: str, voice_id: str | None = None, *, language: str | None = None
+        self,
+        text: str,
+        voice_id: str | None = None,
+        *,
+        language: str | None = None,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
-        async for chunk in self._http(text, voice_id, language, self.output_format):
+        async for chunk in self._http(text, voice_id, language, self.output_format, delivery):
             yield chunk
 
     async def _http(
-        self, text: str, voice_id: str | None, language: str | None, output_format: str
+        self,
+        text: str,
+        voice_id: str | None,
+        language: str | None,
+        output_format: str,
+        delivery: Delivery = NEUTRAL,
     ) -> AsyncIterator[bytes]:
         secret = self._secret()
         if not text.strip():
@@ -184,7 +214,7 @@ class ElevenLabsTTSProvider:
         payload: dict[str, Any] = {
             "text": text,
             "model_id": self.model_id,
-            "voice_settings": self.voice_settings,
+            "voice_settings": self._settings(delivery),
         }
         code = self._language_code(language)
         if code:

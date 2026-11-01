@@ -7,7 +7,9 @@ model's reply then follows it without opening with another one.
 
 import re
 
+from app.conversation.state import Mood
 from app.languages import CODES, all_packs, normalize, pack
+from app.voice.tts.delivery import Delivery, for_mood
 
 # Varied, taken in turn; never one that promises a lookup (the model decides that).
 ACKS: dict[str, tuple[str, ...]] = {code: pack(code).acks for code in CODES}
@@ -22,13 +24,34 @@ _PATTERNS = {
 
 # Hurt, worried or upset, in any language: a breezy "Okay," would sound wrong.
 _SERIOUS = re.compile("|".join(item.serious for item in all_packs()), re.IGNORECASE)
+# Moods met with kind words the moment the caller stops, not with "Okay,".
+COMFORTED = (Mood.WORRIED, Mood.SAD, Mood.UPSET)
 
 
-def acknowledgement(language: str, caller_text: str, turn: int, last: str | None) -> str | None:
-    """The acknowledgement for this turn, or None when one would sound wrong."""
+def comforting(mood: Mood) -> bool:
+    return mood in COMFORTED
+
+
+def acknowledgement(
+    language: str,
+    caller_text: str,
+    turn: int,
+    last: str | None,
+    mood: Mood = Mood.NEUTRAL,
+    *,
+    fresh: bool = False,
+) -> str | None:
+    """The acknowledgement for this turn, or None when one would sound wrong.
+
+    Someone who has just shown they are hurting hears kind words at once, while the
+    reply is worked out. Once is enough: after that, the reply itself is the kindness.
+    """
+    words = pack(language)
+    if comforting(mood):
+        lines = words.comfort[mood.value]
+        return lines[turn % len(lines)] if fresh else None
     if _SERIOUS.search(caller_text):
         return None
-    words = pack(language)
     question = caller_text.rstrip().endswith(("?", "?"))
     pool = words.question_acks if question else words.acks
     choice = pool[turn % len(pool)]
@@ -41,6 +64,12 @@ def all_acknowledgements(language: str) -> tuple[str, ...]:
     words = pack(language)
     lines = (*words.acks, *words.question_acks)
     return tuple(dict.fromkeys(lines))
+
+
+def all_comforts(language: str) -> tuple[tuple[str, Delivery], ...]:
+    """Every kind word this language has, with how it is said."""
+    words = pack(language)
+    return tuple((line, for_mood(mood)) for mood in COMFORTED for line in words.comfort[mood.value])
 
 
 def after_acknowledgement(text: str, language: str) -> str:

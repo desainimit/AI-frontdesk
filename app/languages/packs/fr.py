@@ -2,7 +2,7 @@
 
 # ruff: noqa: E501
 
-from app.languages.types import LanguagePack, SafetyWords
+from app.languages.types import FeelingWords, LanguagePack, SafetyWords
 
 PACK = LanguagePack(
     code="fr",
@@ -19,6 +19,7 @@ PACK = LanguagePack(
         "goodbye_silent": "Je vous laisse pour le moment. Merci de votre appel, rappelez quand vous voulez. Bonne journée !",
         "farewell": "Merci d'avoir appelé {clinic}. Prenez soin de vous, et bonne journée !",
         "farewell_name": "Merci d'avoir appelé {clinic}, {name}. Prenez soin de vous, et bonne journée !",
+        "farewell_gentle": "Prenez soin de vous, et appelez-nous quand vous voulez.",
         "closed_now": "Nous sommes fermés pour le moment, mais je peux vous aider pour les rendez-vous et les questions.",
         "language_offer": "Désolée, nous ne pouvons pas parler {heard} pour le moment. Nous pouvons parler {offer}.",
         "word_or": "ou",
@@ -50,6 +51,20 @@ PACK = LanguagePack(
     question_acks=("Alors,", "Voyons,"),
     openers="d'accord|très bien|oui|parfait|bien sûr",
     serious="\\b(?:douleur|saigne|sang|urgence|accident|peur|inquiet|inquiète|mort|décédé)\\b",
+    feelings=FeelingWords(
+        sad="\\b(?:décédée?|décès|est morte?|enterrement|en pleurs|je pleure|très triste|déprimée?|effondrée?)\\b",
+        worried="\\b(?:inquiet|inquiète|anxieux|anxieuse|angoissée?|stressée?|paniquée?)\\b",
+        upset="\\b(?:en colère|furieux|furieuse|énervée?|agacée?|marre|inacceptable|ridicule|plainte|réclamation|troisième fois|combien de fois|perte de temps)\\b",
+        confused="\\b(?:ne comprends pas|pas compris|perdue?|que voulez-vous dire|pouvez-vous répéter|n'entends pas)\\b",
+        hurried="\\b(?:pressée?|rapidement|vite|pas le temps|en retard)\\b",
+        pleased="\\b(?:merci infiniment|formidable|merveilleux|génial|très contente?|soulagée?|bonne nouvelle)\\b",
+        not_feeling="\\b(?:pas inquiet|pas inquiète|ne vous inquiétez pas|pas de douleur|pas pressée?|pas peur)\\b",
+    ),
+    comfort={
+        "worried": ("Oh, je suis désolée.", "Ah, je vois."),
+        "sad": ("Je suis vraiment désolée.", "Oh, je suis navrée."),
+        "upset": ("Je vous prie de m'excuser.", "Je vous comprends."),
+    },
     narration={
         "check_availability": (
             "Je regarde ce que {doctor} a {day}.",
