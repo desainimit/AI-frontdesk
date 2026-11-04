@@ -164,3 +164,25 @@ class FeatureFlagClinic(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
+
+
+class PlatformVoice(Base):
+    """A voice clinics on the platform's voice account may choose. None listed: any."""
+
+    __tablename__ = "platform_voices"
+    voice_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
+class ClinicTemplate(IdentityMixin, TimestampMixin, Base):
+    """A named set of starting settings, such as for a dental clinic (WorkspaceDefaults)."""
+
+    __tablename__ = "clinic_templates"
+    __table_args__ = (UniqueConstraint("name", name="uq_clinic_templates_name"),)
+    name: Mapped[str] = mapped_column(String(80))
+    # A short word for the kind of clinic, e.g. "Dental"; may be empty.
+    kind: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    defaults: Mapped[dict[str, Any]] = mapped_column(JSONB)

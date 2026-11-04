@@ -34,7 +34,7 @@ from app.identity.tokens import digest_token
 from app.integrations.service import PlatformActor
 from app.integrations.verifiers import ProviderNumber
 from app.locations.models import Location
-from app.platform.defaults import load_defaults
+from app.platform.templates import template_defaults
 from app.platform.models import PlatformAuditEvent, WorkspaceCreation
 from app.platform.phones import PlatformPhoneService
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
@@ -72,6 +72,8 @@ class NewWorkspace(BaseModel):
     send_invitation: bool = True
     # Start taking calls straight away, when everything needed is in place.
     go_live: bool = False
+    # Start from this template's settings; without one, the platform's defaults.
+    template_id: UUID | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -236,7 +238,7 @@ class WorkspaceService:
                 await set_tenant_scope(session, tenant.id)
                 return CreatedWorkspace(workspace=await self._view(session, tenant), warnings=[])
 
-            defaults = await load_defaults(session)
+            defaults = await template_defaults(session, command.template_id)
             tenant_id, owner_id, location_id = uuid4(), uuid4(), uuid4()
             await set_tenant_scope(session, tenant_id)
             # Managing the clinic works at once; calls start when it goes live.

@@ -38,11 +38,24 @@ async def voice_key(app: FastAPI, settings: Settings, tenant_id: UUID) -> Secret
             if connection.provider in {"language_router", "sarvam_router"}:
                 return connection.secrets.get("elevenlabs_api_key")
             return None
+    return platform_voice_key(settings)
+
+
+def platform_voice_key(settings: Settings) -> SecretStr | None:
+    """The platform's own ElevenLabs key, used by every clinic without its own."""
     if settings.tts_provider == "elevenlabs":
         return settings.elevenlabs_api_key
     if settings.tts_provider in {"language_router", "sarvam_router"}:
         return settings.routed_tts_secrets.get("elevenlabs_api_key")
     return None
+
+
+async def uses_own_voice_account(app: FastAPI, tenant_id: UUID) -> bool:
+    """True when the clinic speaks through its own voice account, not the platform's."""
+    resolver = getattr(app.state, "integration_resolver", None)
+    return isinstance(resolver, TenantIntegrationResolver) and (
+        await resolver.active(tenant_id, "tts")
+    ) is not None
 
 
 async def list_voices(

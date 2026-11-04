@@ -12,6 +12,7 @@ from app.auth.policies import Permission, require_permission
 from app.core.database.pages import Page, decode_cursor, page
 from app.core.database.unit_of_work import UnitOfWork
 from app.notifications.service import MessageView, NotificationService, Status, TestMessage
+from app.platform.voices import allowed_ids
 from app.rbac.catalog import permission_catalog
 from app.rbac.schemas import (
     AssignRole,
@@ -25,7 +26,7 @@ from app.rbac.service import RoleService
 from app.settings.schemas import SettingsChangePage, SettingsSection, SettingsView
 from app.settings.service import SettingsService
 from app.tenants.getting_started import GettingStarted, GettingStartedService
-from app.voice.voices import VoiceOption, list_voices, voice_key
+from app.voice.voices import VoiceOption, list_voices, uses_own_voice_account, voice_key
 
 router = APIRouter(prefix="/api/v1", tags=["settings"])
 
@@ -50,15 +51,24 @@ async def save_settings(
 
 
 @router.get("/settings/voices")
-async def receptionist_voices(request: Request, context: Context) -> list[VoiceOption]:
+async def receptionist_voices(
+    request: Request, context: Context, database: DatabaseDependency
+) -> list[VoiceOption]:
     """Voices the receptionist can speak with, each with a sample to listen to.
 
     Empty when the clinic's calls do not use ElevenLabs, or its key cannot list voices.
+    On the platform's voice account, only the voices administrators allowed (if any).
     """
     require_permission(context, Permission.SETTINGS_READ)
     settings = request.app.state.settings
     key = await voice_key(request.app, settings, context.tenant_id)
-    return await list_voices(key) if key is not None else []
+    voices = await list_voices(key) if key is not None else []
+    if voices and not await uses_own_voice_account(request.app, context.tenant_id):
+        async with database.session_factory.begin() as session:
+            allowed = await allowed_ids(session)
+        if allowed:
+            voices = [voice for voice in voices if voice.id in allowed]
+    return voices
 
 
 @router.get("/settings/history")

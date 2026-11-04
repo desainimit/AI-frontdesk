@@ -263,6 +263,17 @@ async def provision_runtime_role(settings: Settings) -> None:
             await connection.exec_driver_sql(
                 f"GRANT SELECT, INSERT, DELETE ON feature_flag_clinics TO {quoted_role}"
             )
+            # Allowed voices and clinic templates (migration 0021); platform routes only.
+            await connection.exec_driver_sql(
+                f"GRANT SELECT, INSERT, DELETE ON platform_voices TO {quoted_role}"
+            )
+            await connection.exec_driver_sql(
+                f"GRANT SELECT, INSERT, DELETE ON clinic_templates TO {quoted_role}"
+            )
+            await connection.exec_driver_sql(
+                "GRANT UPDATE (name, kind, defaults, updated_at) "
+                f"ON clinic_templates TO {quoted_role}"
+            )
             # Call details without words, across clinics (migration 0019).
             await connection.exec_driver_sql(f"GRANT SELECT ON platform_calls TO {quoted_role}")
             # Conversations and tickets are worked on here; nothing in them is deleted

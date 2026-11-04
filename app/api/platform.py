@@ -49,8 +49,16 @@ from app.platform.phones import (
     PlatformPhoneService,
 )
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
+from app.platform.templates import (
+    NewTemplate,
+    PlatformTemplateService,
+    SaveTemplate,
+    TemplateSummary,
+    TemplateView,
+)
 from app.platform.tenants import PlatformTenantService, TenantStatusCommand
 from app.platform.usage import ClinicTokens, DayTokens, PlatformUsageService, valid_range
+from app.platform.voices import PlatformVoiceService, SaveVoices, VoicesView
 from app.platform.workspaces import (
     CreatedWorkspace,
     NewWorkspace,
@@ -590,3 +598,65 @@ async def set_clinic_feature_flag(
     return await PlatformFlagService(database.session_factory).set_clinic(
         context, key, tenant_id, command
     )
+
+
+@router.get("/voices")
+async def platform_voices(
+    request: Request, context: PlatformIdentity, database: DatabaseDependency
+) -> VoicesView:
+    """The platform voice account's voices, and the ones clinics may choose."""
+    return await PlatformVoiceService(
+        database.session_factory, request.app.state.settings
+    ).get(context)
+
+
+@router.put("/voices")
+async def save_platform_voices(
+    command: SaveVoices, request: Request, context: PlatformIdentity, database: DatabaseDependency
+) -> VoicesView:
+    """Replace the voices clinics may choose; an empty list allows every voice."""
+    return await PlatformVoiceService(
+        database.session_factory, request.app.state.settings
+    ).save(context, command)
+
+
+@router.get("/templates")
+async def clinic_templates(
+    context: PlatformIdentity, database: DatabaseDependency
+) -> list[TemplateSummary]:
+    return await PlatformTemplateService(database.session_factory).all(context)
+
+
+@router.post("/templates", status_code=201)
+async def create_clinic_template(
+    command: NewTemplate, context: PlatformIdentity, database: DatabaseDependency
+) -> TemplateView:
+    """A new template, copied from another one or from the platform's defaults."""
+    return await PlatformTemplateService(database.session_factory).create(context, command)
+
+
+@router.get("/templates/{template_id}")
+async def clinic_template(
+    template_id: UUID, context: PlatformIdentity, database: DatabaseDependency
+) -> TemplateView:
+    return await PlatformTemplateService(database.session_factory).get(context, template_id)
+
+
+@router.put("/templates/{template_id}")
+async def save_clinic_template(
+    template_id: UUID,
+    command: SaveTemplate,
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+) -> TemplateView:
+    return await PlatformTemplateService(database.session_factory).save(
+        context, template_id, command
+    )
+
+
+@router.delete("/templates/{template_id}", status_code=204)
+async def delete_clinic_template(
+    template_id: UUID, context: PlatformIdentity, database: DatabaseDependency
+) -> None:
+    """Clinics already created from it keep their settings."""
+    await PlatformTemplateService(database.session_factory).delete(context, template_id)
