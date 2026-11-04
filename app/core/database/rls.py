@@ -27,6 +27,7 @@ TENANT_TABLES = (
     "tickets",
     "ticket_events",
     "ai_turns",
+    "call_usage",
     "tenant_onboardings",
     "tenant_integrations",
     "integration_credential_versions",

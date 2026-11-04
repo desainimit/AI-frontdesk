@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Integer,
     LargeBinary,
+    Numeric,
     SmallInteger,
     String,
     UniqueConstraint,
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.base import Base
 from app.core.database.types import IdentityMixin, TimestampMixin
+from app.platform.prices import DEFAULT_RUPEES_PER_DOLLAR
 
 
 class PlatformAuditEvent(IdentityMixin, Base):
@@ -84,6 +86,9 @@ class PlatformSettings(TimestampMixin, Base):
             "speaking_speed IN ('slow', 'normal', 'fast', 'very_fast')",
             name="speaking_speed_choice",
         ),
+        CheckConstraint(
+            "rupees_per_dollar > 0 AND rupees_per_dollar <= 1000", name="rupees_per_dollar_range"
+        ),
     )
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
     product_name: Mapped[str] = mapped_column(String(100), default="AI Frontdesk")
@@ -93,6 +98,10 @@ class PlatformSettings(TimestampMixin, Base):
     # How fast the receptionist speaks on every clinic's calls.
     speaking_speed: Mapped[str] = mapped_column(
         String(10), default="normal", server_default="normal"
+    )
+    # Sarvam bills in rupees; usage screens show dollars at this rate.
+    rupees_per_dollar: Mapped[float] = mapped_column(
+        Numeric(10, 4), default=DEFAULT_RUPEES_PER_DOLLAR, server_default="94.64"
     )
     # What a new clinic starts with; empty while the product's own defaults are in use.
     workspace_defaults: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

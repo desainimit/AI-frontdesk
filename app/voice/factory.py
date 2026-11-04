@@ -28,6 +28,7 @@ from app.voice.tts.azure import AzureTTSProvider
 from app.voice.tts.base import TextToSpeechProvider
 from app.voice.tts.elevenlabs import ElevenLabsTTSProvider
 from app.voice.tts.sarvam import SarvamTTSProvider
+from app.voice.usage import metered_recognition, metered_voice
 
 LanguageResolver = Callable[[], str]
 
@@ -52,6 +53,35 @@ class VoiceLanguageError(IntegrationUnavailableError):
 
 # What Deepgram Nova 3 understands in its multilingual mode.
 _NOVA_MULTI = frozenset({"en", "es", "fr", "de", "hi", "pt"})
+
+
+# Every real speech provider is built through these, so each call counts what it uses.
+def _deepgram(**options: Any) -> DeepgramSTTProvider:
+    provider = DeepgramSTTProvider(**options)
+    return metered_recognition(
+        provider, "deepgram", str(options["model"]), str(options.get("language", ""))
+    )
+
+
+def _sarvam_recognition(*args: Any, **options: Any) -> SarvamSTTProvider:
+    return metered_recognition(SarvamSTTProvider(*args, **options), "sarvam")
+
+
+def _azure_recognition(**options: Any) -> AzureSTTProvider:
+    return metered_recognition(AzureSTTProvider(**options), "azure_speech")
+
+
+def _elevenlabs(**options: Any) -> ElevenLabsTTSProvider:
+    provider = ElevenLabsTTSProvider(**options)
+    return metered_voice(provider, "elevenlabs", str(options.get("model_id", "")))
+
+
+def _azure_voice(**options: Any) -> AzureTTSProvider:
+    return metered_voice(AzureTTSProvider(**options), "azure_speech")
+
+
+def _sarvam_voice_provider(*args: Any, **options: Any) -> SarvamTTSProvider:
+    return metered_voice(SarvamTTSProvider(*args, **options), "sarvam", str(options["model"]))
 
 
 def _understands(provider: str, config: Mapping[str, Any], code: str, alone: bool) -> bool:
@@ -176,13 +206,13 @@ def _routed_stt(
     enabled = tuple(policy.enabled_languages) if policy else (language,)
     auto = bool(recognition_locales(policy))
     return RoutedSTTProvider(
-        AzureSTTProvider(
+        _azure_recognition(
             speech_key=secrets["speech_key"],
             region=str(config["region"]),
             language=registry_language(language).default_locale,
             candidate_languages=recognition_locales(policy),
         ),
-        DeepgramSTTProvider(
+        _deepgram(
             api_key=secrets["deepgram_api_key"],
             model="nova-3",
             language="multi" if auto else language,
@@ -190,7 +220,7 @@ def _routed_stt(
             keyterms=keyterms,
         ),
         gujarati=(
-            DeepgramSTTProvider(
+            _deepgram(
                 api_key=secrets["deepgram_api_key"],
                 model="nova-3",
                 language="gu",
@@ -209,10 +239,8 @@ def _routed_tts(
     config: Mapping[str, Any], secrets: Mapping[str, SecretStr], speed: SpeakingSpeed
 ) -> RoutedTTSProvider:
     return RoutedTTSProvider(
-        AzureTTSProvider(
-            speech_key=secrets["speech_key"], region=str(config["region"]), speed=speed
-        ),
-        ElevenLabsTTSProvider(
+        _azure_voice(speech_key=secrets["speech_key"], region=str(config["region"]), speed=speed),
+        _elevenlabs(
             api_key=secrets["elevenlabs_api_key"],
             speed=speed,
             default_voice_id=str(config["voice_id"]),
@@ -248,7 +276,7 @@ def _sarvam_router_stt(
     deepgram_key = secrets["deepgram_api_key"]
 
     def deepgram(language: str) -> DeepgramSTTProvider:
-        return DeepgramSTTProvider(
+        return _deepgram(
             api_key=deepgram_key,
             model="nova-3",
             language=language,
@@ -263,7 +291,7 @@ def _sarvam_router_stt(
 
     default = policy.default_language if policy else "en"
     return SarvamRouterSTTProvider(
-        SarvamSTTProvider(
+        _sarvam_recognition(
             secrets["sarvam_api_key"],
             str(config["model"]),
             indian[0] if len(indian) == 1 else None,
@@ -278,7 +306,7 @@ def _sarvam_router_stt(
 def _sarvam_voice(
     api_key: SecretStr, config: Mapping[str, Any], speed: SpeakingSpeed
 ) -> SarvamTTSProvider:
-    return SarvamTTSProvider(
+    return _sarvam_voice_provider(
         api_key,
         model=str(config["model"]),
         speaker=str(config["speaker"]),
@@ -299,7 +327,7 @@ def _sarvam_router_tts(
 ) -> SarvamRouterTTSProvider:
     return SarvamRouterTTSProvider(
         _sarvam_voice(secrets["sarvam_api_key"], config, speed),
-        ElevenLabsTTSProvider(
+        _elevenlabs(
             api_key=secrets["elevenlabs_api_key"],
             speed=speed,
             default_voice_id=str(config["voice_id"]),
@@ -338,7 +366,7 @@ def stt_from_connection(
             config, connection.secrets, language_policy, language_resolver, keyterms
         )
     if connection.provider == "deepgram":
-        return DeepgramSTTProvider(
+        return _deepgram(
             api_key=connection.secret("api_key"),
             model=str(config["model"]),
             language=str(config["language"]),
@@ -346,14 +374,14 @@ def stt_from_connection(
             language_hints=_hints(language_policy),
         )
     if connection.provider == "sarvam":
-        return SarvamSTTProvider(
+        return _sarvam_recognition(
             connection.secret("api_key"),
             str(config["model"]),
             _sarvam_language(language_policy),
             stream_type=str(config["stream_type"]),
         )
     if connection.provider == "azure_speech":
-        return AzureSTTProvider(
+        return _azure_recognition(
             speech_key=connection.secret("speech_key"),
             region=str(config["region"]),
             language=str(config["language"]),
@@ -373,7 +401,7 @@ def tts_from_connection(
     if connection.provider == "sarvam_router":
         return _sarvam_router_tts(config, connection.secrets, settings.speaking_speed, country)
     if connection.provider == "elevenlabs":
-        return ElevenLabsTTSProvider(
+        return _elevenlabs(
             api_key=connection.secret("api_key"),
             default_voice_id=str(config["voice_id"]),
             model_id=str(config["model_id"]),
@@ -382,7 +410,7 @@ def tts_from_connection(
     if connection.provider == "sarvam":
         return _sarvam_voice(connection.secret("api_key"), config, settings.speaking_speed)
     if connection.provider == "azure_speech":
-        return AzureTTSProvider(
+        return _azure_voice(
             speech_key=connection.secret("speech_key"),
             region=str(config["region"]),
             default_voice=str(config["voice"]),
@@ -419,14 +447,14 @@ def platform_stt(
             )
         return None
     if settings.stt_provider == "sarvam" and settings.sarvam_stt_key.get_secret_value():
-        return SarvamSTTProvider(
+        return _sarvam_recognition(
             settings.sarvam_stt_key,
             settings.sarvam_stt_model,
             _sarvam_language(language_policy),
             stream_type=settings.sarvam_stream_type,
         )
     if settings.stt_provider == "deepgram" and settings.deepgram_api_key.get_secret_value():
-        return DeepgramSTTProvider(
+        return _deepgram(
             api_key=settings.deepgram_api_key,
             model=settings.deepgram_model,
             language=settings.deepgram_language,
@@ -439,7 +467,7 @@ def platform_stt(
         else settings.azure_speech_key
     )
     if settings.stt_provider == "azure" and azure_key.get_secret_value():
-        return AzureSTTProvider(
+        return _azure_recognition(
             speech_key=azure_key,
             region=(
                 settings.azure_stt_region
@@ -474,7 +502,7 @@ def platform_tts(settings: Settings, country: str | None = None) -> TextToSpeech
             )
         return None
     if settings.tts_provider == "sarvam" and settings.sarvam_tts_key.get_secret_value():
-        return SarvamTTSProvider(
+        return _sarvam_voice_provider(
             settings.sarvam_tts_key,
             model=settings.sarvam_tts_model,
             speaker=settings.sarvam_speaker,
@@ -482,7 +510,7 @@ def platform_tts(settings: Settings, country: str | None = None) -> TextToSpeech
             speed=settings.speaking_speed,
         )
     if settings.tts_provider == "elevenlabs" and settings.elevenlabs_api_key.get_secret_value():
-        return ElevenLabsTTSProvider(
+        return _elevenlabs(
             api_key=settings.elevenlabs_api_key,
             default_voice_id=settings.elevenlabs_voice_id,
             model_id=settings.elevenlabs_model_id,
@@ -494,7 +522,7 @@ def platform_tts(settings: Settings, country: str | None = None) -> TextToSpeech
         else settings.azure_speech_key
     )
     if settings.tts_provider == "azure" and azure_key.get_secret_value():
-        return AzureTTSProvider(
+        return _azure_voice(
             speech_key=azure_key,
             region=(
                 settings.azure_tts_region

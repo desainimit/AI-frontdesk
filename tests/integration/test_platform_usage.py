@@ -4,11 +4,13 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, select, update
 
-from app.ai.models import AiTurn
+from app.ai.models import AiTurn, CallUsage
 from app.core.database.rls import set_tenant_scope
 from app.core.errors import NotFoundError
+from app.notifications.models import OutboundMessage
+from app.platform.models import PlatformSettings
 from app.platform.policies import PlatformContext, PlatformRole
 from app.platform.usage import PlatformUsageService
 from tests.integration.test_tenancy import TenancyFixture
@@ -78,3 +80,75 @@ async def test_tokens_are_totalled_per_clinic_and_per_day(tenancy: TenancyFixtur
             async with tenancy.admin.begin() as session:
                 await set_tenant_scope(session, tenant.tenant_id)
                 await session.execute(delete(AiTurn).where(AiTurn.tenant_id == tenant.tenant_id))
+
+
+async def test_calls_and_texts_add_their_costs_in_dollars(tenancy: TenancyFixture) -> None:
+    signed_in = await create_platform_admin(tenancy.admin)
+    administrator = PlatformContext(
+        signed_in.account_id, signed_in.session_id, uuid4(), PlatformRole.SUPER_ADMIN
+    )
+    usage = PlatformUsageService(tenancy.database.session_factory)
+    tenant = tenancy.b.tenant_id
+    now = datetime.now(UTC)
+    call = uuid4()
+
+    def used(kind: str, service: str, units: float, cost: float | None, currency: str) -> CallUsage:
+        return CallUsage(
+            tenant_id=tenant,
+            call_id=call,
+            kind=kind,
+            service=service,
+            units=units,
+            cost=cost,
+            currency=currency,
+        )
+
+    async with tenancy.admin.begin() as session:
+        rate = await session.scalar(select(PlatformSettings.rupees_per_dollar))
+        await session.execute(update(PlatformSettings).values(rupees_per_dollar=50))
+    try:
+        async with tenancy.admin.begin() as session:
+            await set_tenant_scope(session, tenant)
+            session.add_all(
+                [
+                    used("recognition", "sarvam", 120, 0.98, "INR"),
+                    used("voice", "elevenlabs:flash", 500, 0.02, "USD"),
+                    used("phone", "twilio:local", 2, 0.017, "USD"),
+                    used("phone", "twilio:stream", 2, 0.0088, "USD"),
+                    used("phone", "twilio:other", 1, None, "USD"),
+                    OutboundMessage(
+                        tenant_id=tenant,
+                        channel="sms",
+                        kind="reply",
+                        recipient="+14155550100",
+                        sender="+14155550199",
+                        body="a" * 200,
+                        dedupe_key=f"usage-{uuid4().hex}",
+                        status="sent",
+                        sent_at=now,
+                    ),
+                ]
+            )
+        today = now.date()
+        clinics = {row.tenant_id: row for row in await usage.clinics(administrator, today, today)}
+        costs = clinics[tenant].costs
+        # ₹0.98 at ₹50 to the dollar.
+        assert costs.recognition_usd == pytest.approx(0.0196)
+        assert costs.recognition_minutes == pytest.approx(2.0)
+        assert costs.voice_usd == pytest.approx(0.02) and costs.voice_characters == 500
+        assert costs.phone_usd == pytest.approx(0.0258) and costs.call_minutes == 3
+        assert costs.text_segments == 2 and costs.texts_usd == pytest.approx(0.025)
+        assert costs.unpriced == ["twilio:other"]
+        assert costs.total_usd == pytest.approx(
+            costs.ai_usd + 0.0196 + 0.02 + 0.0258 + 0.025, abs=1e-4
+        )
+        days = await usage.clinic(administrator, tenant, today, today)
+        assert [day.costs.total_usd for day in days] == [costs.total_usd]
+    finally:
+        async with tenancy.admin.begin() as session:
+            await session.execute(update(PlatformSettings).values(rupees_per_dollar=rate))
+            await set_tenant_scope(session, tenant)
+            await session.execute(delete(CallUsage).where(CallUsage.tenant_id == tenant))
+            await session.execute(
+                delete(OutboundMessage).where(OutboundMessage.tenant_id == tenant)
+            )

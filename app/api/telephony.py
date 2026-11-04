@@ -102,6 +102,7 @@ from app.voice.twilio import (
     stream_token_valid,
     twiml,
 )
+from app.voice.usage import record_call_usage, start_metering
 
 router = APIRouter(tags=["telephony"])
 logger = logging.getLogger(__name__)
@@ -727,6 +728,8 @@ async def run_media(
     resuming = False
     configuration: ClinicConfiguration | None = None
     status, reason = "disconnected", "socket_disconnected"
+    # Counts what this call sends to speech services; the tasks it starts share it.
+    meter = start_metering()
     try:
         async with asyncio.timeout(10):
             connected = parse_message(await socket.receive_text())
@@ -1037,6 +1040,9 @@ async def run_media(
                     )
             except (SQLAlchemyError, TimeoutError, ApplicationError):
                 logger.error("call_cleanup_failed", extra={"call_id": str(call_id)})
+            with suppress(TimeoutError):
+                async with asyncio.timeout(5):
+                    await record_call_usage(service.sessions, tenant_id, call_id, meter)
             if (
                 status != "failed"
                 and receptionist is not None

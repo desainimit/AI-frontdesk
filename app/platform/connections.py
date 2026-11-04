@@ -37,6 +37,7 @@ from app.integrations.catalog import (
 from app.integrations.verifiers import HttpProviderVerifier, ProviderVerifier, Verification
 from app.platform.models import PlatformAuditEvent, PlatformConnection, PlatformSettings
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
+from app.platform.prices import DEFAULT_RUPEES_PER_DOLLAR
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,8 @@ class ProductSettings(BaseModel):
     support_email: str = Field(default="", max_length=254, pattern=r"^(|[^\s@]+@[^\s@]+\.[^\s@]+)$")
     session_minutes: int = Field(ge=5, le=720)
     speaking_speed: SpeakingSpeed = "normal"
+    # Sarvam bills in rupees; usage screens show dollars at this rate.
+    rupees_per_dollar: float = Field(default=DEFAULT_RUPEES_PER_DOLLAR, gt=0, le=1000)
 
 
 def _context(purpose: str, provider: str) -> str:

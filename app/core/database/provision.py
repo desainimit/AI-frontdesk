@@ -261,7 +261,8 @@ async def provision_runtime_role(settings: Settings) -> None:
             )
             await connection.exec_driver_sql(f"GRANT DELETE ON conversations TO {quoted_role}")
             await connection.exec_driver_sql(
-                "GRANT SELECT, INSERT ON conversation_messages, ticket_events, ai_turns "
+                "GRANT SELECT, INSERT ON conversation_messages, ticket_events, ai_turns, "
+                "call_usage "
                 f"TO {quoted_role}"
             )
             # Activity log: the API login adds rows and can read nothing back but the

@@ -48,3 +48,28 @@ class AiTurn(IdentityMixin, Base):
     checks_cost_usd: Mapped[float] = mapped_column(Numeric(12, 6), default=0, server_default="0")
     # The endpoint that served the reply, when the provider says (such as "Google").
     served_by: Mapped[str] = mapped_column(String(60), default="", server_default="")
+
+
+class CallUsage(IdentityMixin, Base):
+    """What one call used of one paid service: speech heard, words spoken, phone minutes.
+
+    Priced when the call ends at that day's list price, in the currency the provider
+    bills in; no price means none is known. Numbers only, never what was said.
+    """
+
+    __tablename__ = "call_usage"
+    __table_args__ = (
+        CheckConstraint("kind IN ('recognition', 'voice', 'phone')", name="kind_allowed"),
+        CheckConstraint("currency IN ('USD', 'INR')", name="currency_allowed"),
+        Index("ix_call_usage_tenant_created", "tenant_id", "created_at"),
+        Index("ix_call_usage_call", "call_id"),
+    )
+    tenant_id: Mapped[UUID]
+    call_id: Mapped[UUID]
+    kind: Mapped[str] = mapped_column(String(12))
+    # A key of app/platform/prices.py, e.g. "deepgram:nova-3:multi" or "twilio:local".
+    service: Mapped[str] = mapped_column(String(60))
+    # Seconds of audio for recognition, characters for a voice, started minutes for phone.
+    units: Mapped[float] = mapped_column(Numeric(14, 2))
+    cost: Mapped[float | None] = mapped_column(Numeric(14, 6))
+    currency: Mapped[str] = mapped_column(String(3), default="USD", server_default="USD")

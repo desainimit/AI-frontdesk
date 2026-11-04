@@ -54,6 +54,7 @@ def test_the_administrators_choice_becomes_the_platform_setting() -> None:
         support_email="",
         session_minutes=30,
         speaking_speed="slow",
+        rupees_per_dollar=94.64,
     )
     assert platform_values([], product)["speaking_speed"] == "slow"
     assert ProductSettings.model_validate(product).speaking_speed == "slow"
