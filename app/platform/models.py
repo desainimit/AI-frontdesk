@@ -141,3 +141,26 @@ class PlatformStatus(Base):
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
     worker_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     queues: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class FeatureFlag(Base):
+    """One switchable feature. Keys are fixed in app/platform/flags.py; rows are seeded."""
+
+    __tablename__ = "feature_flags"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    # On for every clinic. When false, only the clinics listed for it have it.
+    everyone: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), onupdate=text("now()")
+    )
+
+
+class FeatureFlagClinic(Base):
+    """A clinic that has a feature before everyone does."""
+
+    __tablename__ = "feature_flag_clinics"
+    key: Mapped[str] = mapped_column(ForeignKey("feature_flags.key"), primary_key=True)
+    tenant_id: Mapped[UUID] = mapped_column(ForeignKey("tenants.id"), primary_key=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )

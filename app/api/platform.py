@@ -30,6 +30,14 @@ from app.platform.connections import (
 )
 from app.platform.defaults import DefaultsView, WorkspaceDefaults, WorkspaceDefaultsService
 from app.platform.calls import CallState, PlatformCall, PlatformCallService
+from app.platform.flags import (
+    ClinicFlag,
+    FeatureKey,
+    FlagView,
+    PlatformFlagService,
+    SaveFlag,
+    SetClinicFlag,
+)
 from app.platform.health import SystemHealth, SystemHealthService
 from app.platform.people import AccountState, AccountStatus, PlatformAccount, PlatformPeopleService
 from app.platform.phones import (
@@ -547,3 +555,38 @@ async def platform_calls(
         context, state, limit + 1, offset, review=review, tenant_id=tenant_id
     )
     return page(rows, limit, offset)
+
+
+@router.get("/flags")
+async def feature_flags(context: PlatformIdentity, database: DatabaseDependency) -> list[FlagView]:
+    """Every feature flag, and who has it."""
+    return await PlatformFlagService(database.session_factory).all(context)
+
+
+@router.put("/flags/{key}")
+async def save_feature_flag(
+    key: FeatureKey, command: SaveFlag, context: PlatformIdentity, database: DatabaseDependency
+) -> FlagView:
+    """On for everyone, or for exactly the clinics listed."""
+    return await PlatformFlagService(database.session_factory).save(context, key, command)
+
+
+@router.get("/tenants/{tenant_id}/flags")
+async def clinic_feature_flags(
+    tenant_id: UUID, context: PlatformIdentity, database: DatabaseDependency
+) -> list[ClinicFlag]:
+    return await PlatformFlagService(database.session_factory).clinic(context, tenant_id)
+
+
+@router.put("/tenants/{tenant_id}/flags/{key}")
+async def set_clinic_feature_flag(
+    tenant_id: UUID,
+    key: FeatureKey,
+    command: SetClinicFlag,
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+) -> list[ClinicFlag]:
+    """Choose or unchoose one clinic for a feature."""
+    return await PlatformFlagService(database.session_factory).set_clinic(
+        context, key, tenant_id, command
+    )

@@ -14,3 +14,8 @@ class TenantRepository:
         return await self._session.scalar(
             select(Tenant).where(Tenant.id == self._context.tenant_id)
         )
+
+    async def features(self) -> list[str]:
+        from app.platform.flags import enabled_for
+
+        return list(await enabled_for(self._session, self._context.tenant_id))

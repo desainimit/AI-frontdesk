@@ -256,6 +256,13 @@ async def provision_runtime_role(settings: Settings) -> None:
                 f"GRANT UPDATE (snapshot) ON call_transcripts TO {quoted_role}"
             )
             await connection.exec_driver_sql(f"GRANT SELECT ON post_call_reports TO {quoted_role}")
+            # Feature flags: keys are seeded by migration 0020, never added or removed here.
+            await connection.exec_driver_sql(
+                f"GRANT SELECT, UPDATE (everyone, updated_at) ON feature_flags TO {quoted_role}"
+            )
+            await connection.exec_driver_sql(
+                f"GRANT SELECT, INSERT, DELETE ON feature_flag_clinics TO {quoted_role}"
+            )
             # Call details without words, across clinics (migration 0019).
             await connection.exec_driver_sql(f"GRANT SELECT ON platform_calls TO {quoted_role}")
             # Conversations and tickets are worked on here; nothing in them is deleted

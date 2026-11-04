@@ -30,6 +30,8 @@ from app.messaging.models import Conversation as Conversation
 from app.messaging.models import ConversationMessage as ConversationMessage
 from app.notifications.models import OutboundMessage as OutboundMessage
 from app.patients.models import Patient as Patient
+from app.platform.models import FeatureFlag as FeatureFlag
+from app.platform.models import FeatureFlagClinic as FeatureFlagClinic
 from app.platform.models import PlatformAuditEvent as PlatformAuditEvent
 from app.platform.models import PlatformConnection as PlatformConnection
 from app.platform.models import PlatformSettings as PlatformSettings

@@ -14,7 +14,7 @@ from app.core.database.unit_of_work import UnitOfWork
 from app.core.security.rate_limit import enforce_rate_limit
 from app.identity.sessions import authenticate_workspace
 from app.platform.support import record_support_action
-from app.tenants.schemas import TenantView
+from app.tenants.schemas import CurrentTenantView, TenantView
 from app.tenants.service import TenantService
 from app.users.schemas import UserView
 from app.users.service import UserService
@@ -74,7 +74,7 @@ Until = Annotated[datetime | None, Query(description="Inclusive upper bound (ISO
 @router.get("/tenants/current")
 async def current_tenant(
     request: Request, context: Context, database: DatabaseDependency
-) -> TenantView:
+) -> CurrentTenantView:
     return await TenantService(UnitOfWork(database.session_factory)).current(context)
 
 
