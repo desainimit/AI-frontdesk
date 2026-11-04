@@ -46,6 +46,11 @@ from app.rbac.models import RolePermission as RolePermission
 from app.rbac.models import TenantRole as TenantRole
 from app.settings.models import SettingsChange as SettingsChange
 from app.settings.models import TenantSettings as TenantSettings
+from app.support.models import Announcement as Announcement
+from app.support.models import AnnouncementClinic as AnnouncementClinic
+from app.support.models import AnnouncementDismissal as AnnouncementDismissal
+from app.support.models import SupportMessage as SupportMessage
+from app.support.models import SupportTicket as SupportTicket
 from app.tenants.models import Tenant as Tenant
 from app.tickets.models import Ticket as Ticket
 from app.tickets.models import TicketEvent as TicketEvent

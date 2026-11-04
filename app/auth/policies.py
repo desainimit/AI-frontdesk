@@ -31,6 +31,8 @@ class Permission(StrEnum):
     INTEGRATION_READ = "integration:read"
     INTEGRATION_MANAGE = "integration:manage"
     AUDIT_READ = "audit:read"
+    # Ask the platform team for help (support tickets) and read their replies.
+    SUPPORT_USE = "support:use"
 
 
 # Product decision (2026-10-07): a platform administrator who enters a workspace may

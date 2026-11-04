@@ -117,6 +117,17 @@ SUPPORT_ROUTES: dict[tuple[str, str], Permission | None] = {
     ("GET", "/api/v1/tenants/current/phone-numbers"): Permission.SETTINGS_READ,
     ("PATCH", "/api/v1/tenants/current/phone-numbers/{number_id}"): Permission.SETTINGS_UPDATE,
     ("GET", "/api/v1/tenants/current/readiness"): Permission.INTEGRATION_READ,
+    # Banners show to visitors too. Support tickets are read here and answered from
+    # Super Admin (app/support/tickets.py refuses a visitor's writes).
+    ("GET", "/api/v1/announcements"): None,
+    ("POST", "/api/v1/announcements/{announcement_id}/dismiss"): None,
+    ("GET", "/api/v1/support-tickets"): Permission.SUPPORT_USE,
+    ("GET", "/api/v1/support-tickets/waiting"): Permission.SUPPORT_USE,
+    ("GET", "/api/v1/support-tickets/{ticket_id}"): Permission.SUPPORT_USE,
+    # Listed so the route check passes; the service still refuses a visitor writing.
+    ("POST", "/api/v1/support-tickets"): Permission.SUPPORT_USE,
+    ("POST", "/api/v1/support-tickets/{ticket_id}/replies"): Permission.SUPPORT_USE,
+    ("PATCH", "/api/v1/support-tickets/{ticket_id}"): Permission.SUPPORT_USE,
     ("POST", "/api/v1/tenants/current/activate"): Permission.TENANT_ACTIVATE,
     ("POST", "/api/v1/tenants/current/deactivate"): Permission.TENANT_ACTIVATE,
 }

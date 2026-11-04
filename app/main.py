@@ -22,6 +22,7 @@ from app.api.numbers import router as numbers_router
 from app.api.platform import router as platform_router
 from app.api.postcall import router as postcall_router
 from app.api.settings import router as settings_router
+from app.api.support import router as support_router
 from app.api.telephony import router as telephony_router
 from app.api.tenancy import router as tenancy_router
 from app.conversation.factory import build_conversation_store
@@ -139,4 +140,5 @@ def create_app(
     app.include_router(calendar_router)
     app.include_router(assistant_router)
     app.include_router(numbers_router)
+    app.include_router(support_router)
     return app
