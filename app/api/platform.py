@@ -1,7 +1,8 @@
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.api.dependencies import SessionToken, get_resources
@@ -32,6 +33,7 @@ from app.platform.phones import (
 )
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 from app.platform.tenants import PlatformTenantService, TenantStatusCommand
+from app.platform.usage import ClinicTokens, DayTokens, PlatformUsageService, valid_range
 from app.platform.workspaces import (
     CreatedWorkspace,
     NewWorkspace,
@@ -372,6 +374,35 @@ async def platform_checklist(
         ),
         ChecklistItem(key="call_address", done=settings.telephony_ready, needed_for="calls"),
     ]
+
+
+@router.get("/usage")
+async def platform_usage(
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+    start: Annotated[date, Query(alias="from")],
+    end: Annotated[date, Query(alias="to")],
+) -> list[ClinicTokens]:
+    """Model tokens each clinic used between two days (UTC), the heaviest first."""
+    if not valid_range(start, end):
+        raise HTTPException(422, "Invalid usage date range")
+    return await PlatformUsageService(database.session_factory).clinics(context, start, end)
+
+
+@router.get("/usage/{tenant_id}")
+async def clinic_usage(
+    tenant_id: UUID,
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+    start: Annotated[date, Query(alias="from")],
+    end: Annotated[date, Query(alias="to")],
+) -> list[DayTokens]:
+    """One clinic's model tokens, day by day (UTC)."""
+    if not valid_range(start, end):
+        raise HTTPException(422, "Invalid usage date range")
+    return await PlatformUsageService(database.session_factory).clinic(
+        context, tenant_id, start, end
+    )
 
 
 @router.get("/messages")
