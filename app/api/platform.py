@@ -29,6 +29,7 @@ from app.platform.connections import (
     TestMail,
 )
 from app.platform.defaults import DefaultsView, WorkspaceDefaults, WorkspaceDefaultsService
+from app.platform.calls import CallState, PlatformCall, PlatformCallService
 from app.platform.health import SystemHealth, SystemHealthService
 from app.platform.people import AccountState, AccountStatus, PlatformAccount, PlatformPeopleService
 from app.platform.phones import (
@@ -528,3 +529,21 @@ async def open_visits(context: PlatformIdentity, database: DatabaseDependency) -
 async def end_visit(visit_id: UUID, context: PlatformIdentity, database: DatabaseDependency) -> None:
     """Close a support visit now; that administrator stays signed in."""
     await PlatformActivityService(database.session_factory).end_visit(context, visit_id)
+
+
+@router.get("/calls")
+async def platform_calls(
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+    state: CallState = "recent",
+    review: bool = False,
+    tenant_id: UUID | None = None,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+) -> Page[PlatformCall]:
+    """Calls of every clinic without any words: live ones, or ended ones (worth a look only)."""
+    offset = decode_cursor(cursor)
+    rows = await PlatformCallService(database.session_factory).list(
+        context, state, limit + 1, offset, review=review, tenant_id=tenant_id
+    )
+    return page(rows, limit, offset)

@@ -256,6 +256,8 @@ async def provision_runtime_role(settings: Settings) -> None:
                 f"GRANT UPDATE (snapshot) ON call_transcripts TO {quoted_role}"
             )
             await connection.exec_driver_sql(f"GRANT SELECT ON post_call_reports TO {quoted_role}")
+            # Call details without words, across clinics (migration 0019).
+            await connection.exec_driver_sql(f"GRANT SELECT ON platform_calls TO {quoted_role}")
             # Conversations and tickets are worked on here; nothing in them is deleted
             # except a test chat. What a reply cost is only ever added.
             await connection.exec_driver_sql(
