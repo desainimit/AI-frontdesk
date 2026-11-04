@@ -11,6 +11,7 @@ class PlatformRole(StrEnum):
 
 class PlatformPermission(StrEnum):
     IDENTITY_READ = "platform:identity:read"
+    IDENTITY_MANAGE = "platform:identity:manage"
     TENANT_READ = "platform:tenant:read"
     TENANT_CREATE = "platform:tenant:create"
     TENANT_UPDATE = "platform:tenant:update"

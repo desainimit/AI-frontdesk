@@ -26,7 +26,7 @@ from app.platform.prices import DEFAULT_RUPEES_PER_DOLLAR
 class PlatformAuditEvent(IdentityMixin, Base):
     """Account and platform activity: sign-ins, security changes, workspace visits.
 
-    Append-only. The API login can add rows but cannot read them back.
+    Append-only. The API login reads rows back only for a platform administrator.
     """
 
     __tablename__ = "platform_audit_events"

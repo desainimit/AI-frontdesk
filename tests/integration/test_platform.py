@@ -211,19 +211,24 @@ async def test_api_login_cannot_promote_accounts_or_touch_the_activity_log(
         "VALUES (gen_random_uuid(), 'bad@example.test', 'Bad', true)",
         "UPDATE accounts SET is_platform_admin = true",
         "UPDATE accounts SET email = 'taken@example.test'",
-        "UPDATE accounts SET is_active = true",
         "DELETE FROM accounts",
         "DELETE FROM sessions",
         "UPDATE sessions SET account_id = gen_random_uuid()",
         "UPDATE sessions SET token_digest = repeat('0', 64)",
-        # The activity log is write-only for the API.
-        "SELECT action FROM platform_audit_events",
+        # The activity log is append-only for the API.
+        "UPDATE platform_audit_events SET action='changed'",
         "DELETE FROM platform_audit_events",
     ):
         with pytest.raises(DBAPIError):
             async with tenancy.database.session_factory.begin() as session:
                 await session.execute(text(sql))
     await seed_super_admin(tenancy.admin, seed_command())
+    # The API login may lock clinic accounts, never a platform administrator's.
+    with pytest.raises(DBAPIError):
+        async with tenancy.database.session_factory.begin() as session:
+            await session.execute(
+                text("UPDATE accounts SET is_active = false WHERE is_platform_admin")
+            )
     # Even the schema owner cannot rewrite history through ordinary SQL.
     for sql in (
         "UPDATE platform_audit_events SET action='changed'",

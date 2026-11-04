@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.api.dependencies import SessionToken, get_resources
-from app.api.tenancy import Cursor, DatabaseDependency, Limit, Search
+from app.api.tenancy import Cursor, DatabaseDependency, Limit, Search, Since, Until
 from app.core.database.pages import Page, decode_cursor, page
 from app.core.security.rate_limit import enforce_rate_limit
 from app.identity.schemas import OpenWorkspace, SupportVisit
@@ -14,6 +14,13 @@ from app.identity.service import IdentityService
 from app.identity.sessions import authenticate_platform
 from app.integrations.catalog import ProviderCatalogEntry, Purpose, catalog_entries
 from app.notifications.service import MessageView, PlatformMessageLog, Status
+from app.platform.activity import (
+    ActivityFilter,
+    ClinicActivity,
+    OpenVisit,
+    PlatformActivity,
+    PlatformActivityService,
+)
 from app.platform.connections import (
     ConnectionView,
     PlatformConnectionService,
@@ -23,6 +30,7 @@ from app.platform.connections import (
 )
 from app.platform.defaults import DefaultsView, WorkspaceDefaults, WorkspaceDefaultsService
 from app.platform.health import SystemHealth, SystemHealthService
+from app.platform.people import AccountState, AccountStatus, PlatformAccount, PlatformPeopleService
 from app.platform.phones import (
     AssignNumber,
     AvailableNumber,
@@ -419,3 +427,104 @@ async def platform_message_log(
         context, limit + 1, offset, status=status
     )
     return page(rows, limit, offset)
+
+
+@router.get("/accounts")
+async def platform_accounts(
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+    q: Search = None,
+    state: AccountState | None = None,
+    tenant_id: UUID | None = None,
+) -> Page[PlatformAccount]:
+    """Every account by email, with the clinics it belongs to."""
+    offset = decode_cursor(cursor)
+    rows = await PlatformPeopleService(database.session_factory).list(
+        context, limit + 1, offset, q=q, state=state, tenant_id=tenant_id
+    )
+    return page(rows, limit, offset)
+
+
+@router.get("/accounts/{account_id}")
+async def platform_account(
+    account_id: UUID, context: PlatformIdentity, database: DatabaseDependency
+) -> PlatformAccount:
+    return await PlatformPeopleService(database.session_factory).get(context, account_id)
+
+
+@router.patch("/accounts/{account_id}")
+async def update_platform_account(
+    account_id: UUID,
+    command: AccountStatus,
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+) -> PlatformAccount:
+    """Lock an account (it is signed out everywhere) or unlock it. Not your own, nor an admin's."""
+    return await PlatformPeopleService(database.session_factory).set_active(
+        context, account_id, command
+    )
+
+
+@router.post("/accounts/{account_id}/sign-out", status_code=204)
+async def sign_out_platform_account(
+    account_id: UUID, context: PlatformIdentity, database: DatabaseDependency
+) -> None:
+    """End every sign-in of another account."""
+    await PlatformPeopleService(database.session_factory).sign_out(context, account_id)
+
+
+@router.get("/activity")
+async def platform_activity(
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+    action: Annotated[str | None, Query(max_length=80)] = None,
+    account_id: UUID | None = None,
+    tenant_id: UUID | None = None,
+    since: Since = None,
+    until: Until = None,
+) -> Page[PlatformActivity]:
+    """The platform activity log, newest first."""
+    offset = decode_cursor(cursor)
+    where = ActivityFilter(
+        action=action, account_id=account_id, tenant_id=tenant_id, since=since, until=until
+    )
+    rows = await PlatformActivityService(database.session_factory).platform_log(
+        context, limit + 1, offset, where
+    )
+    return page(rows, limit, offset)
+
+
+@router.get("/workspaces/{tenant_id}/activity")
+async def clinic_activity(
+    tenant_id: UUID,
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+    limit: Limit = 50,
+    cursor: Cursor = None,
+    action: Annotated[str | None, Query(max_length=80)] = None,
+    since: Since = None,
+    until: Until = None,
+) -> Page[ClinicActivity]:
+    """One clinic's own activity log, newest first."""
+    offset = decode_cursor(cursor)
+    where = ActivityFilter(action=action, since=since, until=until)
+    rows = await PlatformActivityService(database.session_factory).clinic_log(
+        context, tenant_id, limit + 1, offset, where
+    )
+    return page(rows, limit, offset)
+
+
+@router.get("/visits")
+async def open_visits(context: PlatformIdentity, database: DatabaseDependency) -> list[OpenVisit]:
+    """Support visits still open, the soonest to end first."""
+    return await PlatformActivityService(database.session_factory).visits(context)
+
+
+@router.delete("/visits/{visit_id}", status_code=204)
+async def end_visit(visit_id: UUID, context: PlatformIdentity, database: DatabaseDependency) -> None:
+    """Close a support visit now; that administrator stays signed in."""
+    await PlatformActivityService(database.session_factory).end_visit(context, visit_id)

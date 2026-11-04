@@ -211,8 +211,10 @@ async def provision_runtime_role(settings: Settings) -> None:
                 f"is_active) ON accounts TO {quoted_role}"
             )
             await connection.exec_driver_sql(
-                "GRANT UPDATE (display_name, password_hash, credential_revision, updated_at) "
-                f"ON accounts TO {quoted_role}"
+                # is_active: a platform administrator locks a clinic account. A trigger
+                # (migration 0018) refuses the change on platform administrators.
+                "GRANT UPDATE (display_name, password_hash, credential_revision, is_active, "
+                f"updated_at) ON accounts TO {quoted_role}"
             )
             await connection.exec_driver_sql(
                 f"GRANT INSERT, UPDATE, DELETE ON account_mfa TO {quoted_role}"
@@ -265,16 +267,14 @@ async def provision_runtime_role(settings: Settings) -> None:
                 "call_usage "
                 f"TO {quoted_role}"
             )
-            # Activity log: the API login adds rows and can read nothing back but the
-            # timestamp the database assigns (which an ORM insert returns).
+            # Activity log: append-only (triggers refuse changes). The API login adds rows
+            # and reads them back only for the Security page, which checks the platform
+            # administrator first (app/platform/activity.py).
             await connection.exec_driver_sql(
                 f"REVOKE ALL ON platform_audit_events FROM {quoted_role}"
             )
             await connection.exec_driver_sql(
-                f"GRANT INSERT ON platform_audit_events TO {quoted_role}"
-            )
-            await connection.exec_driver_sql(
-                f"GRANT SELECT (created_at) ON platform_audit_events TO {quoted_role}"
+                f"GRANT SELECT, INSERT ON platform_audit_events TO {quoted_role}"
             )
     finally:
         await engine.dispose()
