@@ -10,6 +10,7 @@ else leaves the offer open for two more turns, for the model to follow up.
 import re
 from datetime import UTC, datetime
 
+from app.conversation.confirmation import opens_with_yes
 from app.conversation.state import ConversationState, SafetyDecision
 from app.languages import all_packs
 from app.safety.rules import HUMAN_REQUEST
@@ -83,6 +84,10 @@ def consent(utterance: str, answer: bool | None) -> bool | None:
     if _LEADING_NO.search(utterance):
         return False
     if _AGREE.search(utterance):
+        return True
+    if answer is None and opens_with_yes(utterance):
+        # "હા મૂકી દેજો ને" (yes, leave it): read without a model, which may be the
+        # very thing that is down when this offer is made.
         return True
     return answer
 

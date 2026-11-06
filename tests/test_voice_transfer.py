@@ -16,8 +16,10 @@ from app.ai.llm.base import LLMUnavailableError, ToolCall
 from app.ai.session import Session
 from app.ai.tools.appointments import AppointmentFlow
 from app.ai.tools.toolbox import build_tools
+from app.ai.wording import spoken
 from app.api.telephony import whisper_line
 from app.calls.service import CallContext
+from app.conversation.confirmation import opens_with_yes
 from app.conversation.manager import ConversationStateManager
 from app.conversation.state import ConversationState, SafetyDecision
 from app.core.settings import Settings
@@ -151,6 +153,24 @@ async def test_when_the_model_fails_the_caller_is_asked_not_moved() -> None:
     said, events, done = await turn(built, session, state, "Do you do blood tests?")
     assert said == [handover_message("en", "trouble_offer")]
     assert not handed_over(events) and done.outcome == "unavailable"
+
+
+async def test_a_model_that_keeps_failing_takes_the_message_and_says_goodbye() -> None:
+    down = LLMUnavailableError("down")
+    built = voice_engine(down, down, down)
+    session, state = call(clinic(FRONT))
+    await turn(built, session, state, "Do you do blood tests?")
+    # Not a yes or a no, and the model is still down: no second identical question.
+    said, events, done = await turn(built, session, state, "I wanted to know the price")
+    assert said[0] == spoken("en", "staff_will_call") and len(said) == 2
+    assert handed_over(events) and state.end_requested and done.outcome == "unavailable"
+
+
+def test_a_yes_that_echoes_the_offer_is_read_without_a_model() -> None:
+    for reply in ("હા મૂકી દેજો ને.", "હા મૂકી દઉં.", "हाँ संदेश छोड़ दीजिए", "Yes, leave a message"):
+        assert opens_with_yes(reply), reply
+    for reply in ("Hmm, not sure", "Yes but what time do you open", "ના, રહેવા દો", "Yes?"):
+        assert not opens_with_yes(reply), reply
 
 
 def test_saved_single_numbers_still_load_and_names_must_differ() -> None:

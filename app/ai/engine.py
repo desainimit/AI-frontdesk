@@ -385,6 +385,7 @@ class Engine:
                 if completed is None and not gate.wrong:
                     raise LLMInvalidResponseError("LLM returned no usable response")
                 if completed is not None:
+                    state.failed_replies = 0
                     usage = usage + completed.usage
                     model = completed.model or model
                     served_by = completed.served_by or served_by
@@ -472,9 +473,20 @@ class Engine:
                 "assistant_turn_unavailable",
                 extra={"conversation_id": str(session.conversation_id), "error_type": code},
             )
-            if self.safety.ask_first and not state.safety_state.transfer_attempted:
-                # On a call, the caller decides: put through, or a message for the team.
-                yield say(self._offer_help(state, "trouble"))
+            state.failed_replies += 1
+            if self.safety.ask_first:
+                if state.failed_replies == 1 and not state.safety_state.transfer_attempted:
+                    # On a call, the caller decides: put through, or a message for the team.
+                    yield say(self._offer_help(state, "trouble"))
+                    yield done("unavailable", code)
+                    return
+                # Still failing: asking again would only go round in circles (calls
+                # 88400cf3, d52fb2b0). The team gets the request, the call ends kindly.
+                handover.withdraw(state)
+                yield say(spoken(state.language, "staff_will_call"))
+                yield say(self._farewell(session, state))
+                state.end_requested = True
+                yield Handoff("unavailable")
                 yield done("unavailable", code)
                 return
             yield say(
@@ -548,6 +560,16 @@ class Engine:
         decision = state.safety_state.decision
         key = "connecting" if decision == SafetyDecision.TRANSFER else "message_taken"
         return handover_message(state.language, key)
+
+    @staticmethod
+    def _farewell(session: Session, state: ConversationState) -> str:
+        name = state.caller_name
+        return spoken(
+            state.language,
+            "farewell_name" if name else "farewell",
+            clinic=session.configuration.clinic.name,
+            name=name or "",
+        )
 
     def _offer_help(self, state: ConversationState, reason: str) -> str:
         """Something went wrong on this side: offer a person, or a message for the team."""

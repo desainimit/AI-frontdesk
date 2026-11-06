@@ -489,6 +489,9 @@ class ConversationState(BaseModel):
     doctor_reminded: bool = False
     # The receptionist said goodbye: a last "okay" or silence ends the call.
     said_farewell: bool = False
+    # Replies in a row the model could not give (key refused, service down). The second
+    # one in a row closes the call kindly instead of asking the same question again.
+    failed_replies: int = Field(default=0, ge=0)
     # The caller talked over the last reply; what they did not hear of it.
     reply_cut_off: bool = False
     unsaid: str | None = Field(default=None, max_length=1000)

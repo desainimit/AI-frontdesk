@@ -57,6 +57,29 @@ def confirmation_answer(text: str, language: str = "en") -> bool | None:
     return None
 
 
+# A short reply that opens with one of these is a yes to "shall I leave a message?",
+# whatever verb follows it: callers echo the question back ("હા મૂકી દેજો ને",
+# "हाँ संदेश छोड़ दीजिए", "yes leave a message"), and those verbs are not words of
+# agreement anywhere else. "Hmm", "right" and "good" open doubts as often as yeses.
+_DOUBTFUL = frozenset({"hmm", "हम्म", "right", "good", "great", "fine", "alright"})
+_YES_FIRST = frozenset[str]().union(*(item.backchannel & item.agree for item in _PACKS)) - _DOUBTFUL
+# "Yes, but...", "हाँ, लेकिन...": something else comes first.
+_CARRY_ON = frozenset[str]().union(*(item.carry_on for item in _PACKS))
+_SHORT_REPLY = 6
+
+
+def opens_with_yes(text: str) -> bool:
+    """A short reply that starts with a clear yes and has no refusal, "but" or question
+    in it. Only for answering an offer of the team's help, where a wrong yes leaves a
+    message for the team and nothing else; never for booking or changing anything."""
+    words = _words(text)
+    if not words or len(words) > _SHORT_REPLY or "?" in text:
+        return False
+    if words[0] not in _YES_FIRST or any(word in _CARRY_ON for word in words):
+        return False
+    return confirmation_answer(text) is not False
+
+
 def plain_answer(text: str, language: str = "en") -> bool:
     """Only a yes or a no ("Yes yes please.", "No, thanks."), with nothing else in it."""
     return confirmation_answer(text, language) is True or only_a_no(text)

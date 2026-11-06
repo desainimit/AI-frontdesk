@@ -514,7 +514,8 @@ class CallReceptionist:
             self._keep_summary()
         if handoff is not None:
             await self._hand_over(pipeline, handoff)
-        elif finished and self.state.end_requested:
+        # A goodbye with a note for the team (the model kept failing) ends the call too.
+        if finished and self.state.end_requested and not self.transferred:
             await self._end_call("goodbye")
 
     def _first_audio(self, items: list[tuple[Speech, bool]]) -> int | None:
