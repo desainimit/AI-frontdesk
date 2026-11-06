@@ -34,10 +34,10 @@ from app.identity.tokens import digest_token
 from app.integrations.service import PlatformActor
 from app.integrations.verifiers import ProviderNumber
 from app.locations.models import Location
-from app.platform.templates import template_defaults
 from app.platform.models import PlatformAuditEvent, WorkspaceCreation
 from app.platform.phones import PlatformPhoneService
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
+from app.platform.templates import template_defaults
 from app.rbac.service import seed_roles
 from app.settings.defaults import DEFAULT_LOCATION_NAME, DEFAULT_TIMEZONE
 from app.settings.models import TenantSettings

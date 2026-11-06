@@ -14,7 +14,7 @@ from app.core.database.unit_of_work import UnitOfWork
 from app.core.security.rate_limit import enforce_rate_limit
 from app.identity.sessions import authenticate_workspace
 from app.platform.support import record_support_action
-from app.tenants.schemas import CurrentTenantView, TenantView
+from app.tenants.schemas import CurrentTenantView
 from app.tenants.service import TenantService
 from app.users.schemas import UserView
 from app.users.service import UserService
