@@ -5,7 +5,7 @@ import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -507,9 +507,11 @@ def test_a_caller_mixing_three_languages_is_followed_to_the_latest() -> None:
     assert say(state, "मुझे सोमवार का time बता दीजिए") == "hi"
 
 
+# The directory holds ids as text; the booking tools receive them as UUIDs.
+ASHA, DHRUVIL = UUID(int=1), UUID(int=2)
 DOCTORS = (
-    {"id": "d1", "name": "Dr. Asha", "specialty": "general"},
-    {"id": "d2", "name": "Dr. Dhruvil", "specialty": "general"},
+    {"id": str(ASHA), "name": "Dr. Asha", "specialty": "general"},
+    {"id": str(DHRUVIL), "name": "Dr. Dhruvil", "specialty": "general"},
 )
 
 
@@ -522,14 +524,14 @@ def test_the_doctor_they_chose_stays() -> None:
     state.append_transcript_turn("caller", "Dhruvil સાથે appointment જોઈએ છે")
     ask = AppointmentFlow._ask_doctor_first  # pyright: ignore[reportPrivateUsage]
     keep = AppointmentFlow._keep_their_doctor  # pyright: ignore[reportPrivateUsage]
-    assert ask(session, state) is None and state.chosen_doctor == "d2"
-    other = keep(session, state, "d1")
+    assert ask(session, state) is None and state.chosen_doctor == str(DHRUVIL)
+    other = keep(session, state, ASHA)
     assert other is not None and other.status == "they_chose_another_doctor"
     assert other.items[0]["doctor"] == "Dr. Dhruvil"
-    assert keep(session, state, "d2") is None
+    assert keep(session, state, DHRUVIL) is None
 
 
 def test_no_doctor_chosen_is_no_reason_to_refuse_one() -> None:
     state, session = safety_state(), clinic_with_two_doctors()
     keep = AppointmentFlow._keep_their_doctor  # pyright: ignore[reportPrivateUsage]
-    assert keep(session, state, "d1") is None
+    assert keep(session, state, ASHA) is None
