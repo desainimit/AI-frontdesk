@@ -5,7 +5,7 @@ message from the clinic opens it again. Replies notify inside the panels only.
 """
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -86,9 +86,14 @@ opener = aliased(User)
 
 
 def _tickets() -> Select[tuple[SupportTicket, str, str]]:
-    return select(SupportTicket, Tenant.name, opener.display_name).join(
-        Tenant, Tenant.id == SupportTicket.tenant_id
-    ).join(opener, (opener.tenant_id == SupportTicket.tenant_id) & (opener.id == SupportTicket.opened_by))
+    return (
+        select(SupportTicket, Tenant.name, opener.display_name)
+        .join(Tenant, Tenant.id == SupportTicket.tenant_id)
+        .join(
+            opener,
+            (opener.tenant_id == SupportTicket.tenant_id) & (opener.id == SupportTicket.opened_by),
+        )
+    )
 
 
 def _ticket_view(ticket: SupportTicket, clinic: str, opened_by: str) -> SupportTicketView:
@@ -97,12 +102,12 @@ def _ticket_view(ticket: SupportTicket, clinic: str, opened_by: str) -> SupportT
         tenant_id=ticket.tenant_id,
         clinic=clinic,
         subject=ticket.subject,
-        status=ticket.status,  # type: ignore[arg-type]
-        priority=ticket.priority,  # type: ignore[arg-type]
+        status=cast(Status, ticket.status),
+        priority=cast(Priority, ticket.priority),
         opened_by=opened_by,
         created_at=ticket.created_at,
         last_reply_at=ticket.last_reply_at,
-        last_reply_from=ticket.last_reply_from,  # type: ignore[arg-type]
+        last_reply_from=cast(Literal["clinic", "platform"], ticket.last_reply_from),
     )
 
 
@@ -119,7 +124,8 @@ async def _thread(db: AsyncSession, ticket_id: UUID, tenant_id: UUID | None) -> 
         select(SupportMessage, member.display_name, admin.display_name)
         .outerjoin(
             member,
-            (member.tenant_id == SupportMessage.tenant_id) & (member.id == SupportMessage.author_user_id),
+            (member.tenant_id == SupportMessage.tenant_id)
+            & (member.id == SupportMessage.author_user_id),
         )
         .outerjoin(admin, admin.id == SupportMessage.author_account_id)
         .where(SupportMessage.tenant_id == ticket.tenant_id, SupportMessage.ticket_id == ticket.id)
@@ -173,7 +179,9 @@ class ClinicSupportService:
             count = await db.scalar(
                 select(func.count())
                 .select_from(SupportTicket)
-                .where(SupportTicket.tenant_id == context.tenant_id, SupportTicket.status == "waiting")
+                .where(
+                    SupportTicket.tenant_id == context.tenant_id, SupportTicket.status == "waiting"
+                )
             )
             return int(count or 0)
 
@@ -205,20 +213,30 @@ class ClinicSupportService:
             await db.flush()
             db.add(
                 SupportMessage(
-                    tenant_id=context.tenant_id, ticket_id=ticket.id, author_user_id=author, body=command.body
+                    tenant_id=context.tenant_id,
+                    ticket_id=ticket.id,
+                    author_user_id=author,
+                    body=command.body,
                 )
             )
             await db.flush()
             return await _thread(db, ticket.id, context.tenant_id)
 
-    async def reply(self, context: RequestContext, ticket_id: UUID, command: Reply) -> SupportThread:
+    async def reply(
+        self, context: RequestContext, ticket_id: UUID, command: Reply
+    ) -> SupportThread:
         require_permission(context, Permission.SUPPORT_USE)
         author = _member(context)
         async with self._sessions.begin() as db:
             await enter_tenant_scope(db, context)
             ticket = await _locked(db, ticket_id, context.tenant_id)
             db.add(
-                SupportMessage(tenant_id=ticket.tenant_id, ticket_id=ticket.id, author_user_id=author, body=command.body)
+                SupportMessage(
+                    tenant_id=ticket.tenant_id,
+                    ticket_id=ticket.id,
+                    author_user_id=author,
+                    body=command.body,
+                )
             )
             ticket.status, ticket.last_reply_from = "open", "clinic"
             ticket.last_reply_at = datetime.now(UTC)
@@ -280,7 +298,9 @@ class PlatformSupportService:
             _audit(db, context, "support_ticket_viewed", thread.tenant_id, ticket_id)
             return thread
 
-    async def reply(self, context: PlatformContext, ticket_id: UUID, command: Reply) -> SupportThread:
+    async def reply(
+        self, context: PlatformContext, ticket_id: UUID, command: Reply
+    ) -> SupportThread:
         """Answer the clinic; the ticket then waits on them."""
         require_platform_permission(context, PlatformPermission.TENANT_UPDATE)
         async with self._sessions.begin() as db:

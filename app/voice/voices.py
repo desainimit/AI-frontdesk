@@ -53,9 +53,10 @@ def platform_voice_key(settings: Settings) -> SecretStr | None:
 async def uses_own_voice_account(app: FastAPI, tenant_id: UUID) -> bool:
     """True when the clinic speaks through its own voice account, not the platform's."""
     resolver = getattr(app.state, "integration_resolver", None)
-    return isinstance(resolver, TenantIntegrationResolver) and (
-        await resolver.active(tenant_id, "tts")
-    ) is not None
+    return (
+        isinstance(resolver, TenantIntegrationResolver)
+        and (await resolver.active(tenant_id, "tts")) is not None
+    )
 
 
 async def list_voices(

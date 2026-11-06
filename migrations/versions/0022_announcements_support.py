@@ -10,6 +10,7 @@ Revises: 0021_voices_templates
 """
 
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -27,14 +28,20 @@ PLATFORM_ADMIN = (
 )
 
 
-def _stamps() -> list[sa.Column[object]]:
+def _stamps() -> list[sa.Column[Any]]:
     return [
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
         ),
         sa.Column(
-            "updated_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
         ),
     ]
 
@@ -68,7 +75,9 @@ def upgrade() -> None:
         sa.Column("ends_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("created_by", sa.Uuid(), nullable=False),
         *_stamps(),
-        sa.CheckConstraint("tone IN ('info', 'warning')", name=op.f("ck_announcements_tone_allowed")),
+        sa.CheckConstraint(
+            "tone IN ('info', 'warning')", name=op.f("ck_announcements_tone_allowed")
+        ),
         sa.ForeignKeyConstraint(
             ["created_by"], ["accounts.id"], name=op.f("fk_announcements_created_by_accounts")
         ),
@@ -87,7 +96,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["tenant_id"], ["tenants.id"], name=op.f("fk_announcement_clinics_tenant_id_tenants")
         ),
-        sa.PrimaryKeyConstraint("announcement_id", "tenant_id", name=op.f("pk_announcement_clinics")),
+        sa.PrimaryKeyConstraint(
+            "announcement_id", "tenant_id", name=op.f("pk_announcement_clinics")
+        ),
     )
     op.create_index(
         op.f("ix_announcement_clinics_tenant_id"), "announcement_clinics", ["tenant_id"]
@@ -98,7 +109,10 @@ def upgrade() -> None:
         sa.Column("announcement_id", sa.Uuid(), nullable=False),
         sa.Column("viewer_id", sa.Uuid(), nullable=False),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
         ),
         sa.ForeignKeyConstraint(
             ["announcement_id"],
@@ -122,7 +136,8 @@ def upgrade() -> None:
         sa.Column("last_reply_from", sa.String(length=10), server_default="clinic", nullable=False),
         *_stamps(),
         sa.CheckConstraint(
-            "status IN ('open', 'waiting', 'closed')", name=op.f("ck_support_tickets_status_allowed")
+            "status IN ('open', 'waiting', 'closed')",
+            name=op.f("ck_support_tickets_status_allowed"),
         ),
         sa.CheckConstraint(
             "priority IN ('low', 'normal', 'high', 'urgent')",
@@ -136,7 +151,9 @@ def upgrade() -> None:
             ["tenant_id"], ["tenants.id"], name=op.f("fk_support_tickets_tenant_id_tenants")
         ),
         sa.ForeignKeyConstraint(
-            ["tenant_id", "opened_by"], ["users.tenant_id", "users.id"], name="fk_support_tickets_opener"
+            ["tenant_id", "opened_by"],
+            ["users.tenant_id", "users.id"],
+            name="fk_support_tickets_opener",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_support_tickets")),
         sa.UniqueConstraint("tenant_id", "id", name="uq_support_tickets_tenant_id"),
@@ -166,7 +183,9 @@ def upgrade() -> None:
             name="fk_support_messages_ticket",
         ),
         sa.ForeignKeyConstraint(
-            ["tenant_id", "author_user_id"], ["users.tenant_id", "users.id"], name="fk_support_messages_member"
+            ["tenant_id", "author_user_id"],
+            ["users.tenant_id", "users.id"],
+            name="fk_support_messages_member",
         ),
         sa.ForeignKeyConstraint(
             ["author_account_id"],

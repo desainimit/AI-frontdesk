@@ -21,6 +21,7 @@ from app.platform.activity import (
     PlatformActivity,
     PlatformActivityService,
 )
+from app.platform.calls import CallState, PlatformCall, PlatformCallService
 from app.platform.connections import (
     ConnectionView,
     PlatformConnectionService,
@@ -29,7 +30,6 @@ from app.platform.connections import (
     TestMail,
 )
 from app.platform.defaults import DefaultsView, WorkspaceDefaults, WorkspaceDefaultsService
-from app.platform.calls import CallState, PlatformCall, PlatformCallService
 from app.platform.flags import (
     ClinicFlag,
     FeatureKey,
@@ -542,7 +542,9 @@ async def open_visits(context: PlatformIdentity, database: DatabaseDependency) -
 
 
 @router.delete("/visits/{visit_id}", status_code=204)
-async def end_visit(visit_id: UUID, context: PlatformIdentity, database: DatabaseDependency) -> None:
+async def end_visit(
+    visit_id: UUID, context: PlatformIdentity, database: DatabaseDependency
+) -> None:
     """Close a support visit now; that administrator stays signed in."""
     await PlatformActivityService(database.session_factory).end_visit(context, visit_id)
 
@@ -605,9 +607,9 @@ async def platform_voices(
     request: Request, context: PlatformIdentity, database: DatabaseDependency
 ) -> VoicesView:
     """The platform voice account's voices, and the ones clinics may choose."""
-    return await PlatformVoiceService(
-        database.session_factory, request.app.state.settings
-    ).get(context)
+    return await PlatformVoiceService(database.session_factory, request.app.state.settings).get(
+        context
+    )
 
 
 @router.put("/voices")
@@ -615,9 +617,9 @@ async def save_platform_voices(
     command: SaveVoices, request: Request, context: PlatformIdentity, database: DatabaseDependency
 ) -> VoicesView:
     """Replace the voices clinics may choose; an empty list allows every voice."""
-    return await PlatformVoiceService(
-        database.session_factory, request.app.state.settings
-    ).save(context, command)
+    return await PlatformVoiceService(database.session_factory, request.app.state.settings).save(
+        context, command
+    )
 
 
 @router.get("/templates")

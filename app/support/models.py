@@ -76,7 +76,9 @@ class SupportTicket(TenantRecord):
         CheckConstraint("priority IN ('low', 'normal', 'high', 'urgent')", name="priority_allowed"),
         CheckConstraint("last_reply_from IN ('clinic', 'platform')", name="reply_from_allowed"),
         ForeignKeyConstraint(
-            ["tenant_id", "opened_by"], ["users.tenant_id", "users.id"], name="fk_support_tickets_opener"
+            ["tenant_id", "opened_by"],
+            ["users.tenant_id", "users.id"],
+            name="fk_support_tickets_opener",
         ),
         Index("ix_support_tickets_queue", "status", "last_reply_at"),
     )
@@ -86,7 +88,9 @@ class SupportTicket(TenantRecord):
     priority: Mapped[str] = mapped_column(String(10), default="normal", server_default="normal")
     opened_by: Mapped[UUID]
     last_reply_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    last_reply_from: Mapped[str] = mapped_column(String(10), default="clinic", server_default="clinic")
+    last_reply_from: Mapped[str] = mapped_column(
+        String(10), default="clinic", server_default="clinic"
+    )
 
 
 class SupportMessage(TenantRecord):
@@ -98,7 +102,9 @@ class SupportMessage(TenantRecord):
             name="fk_support_messages_ticket",
         ),
         ForeignKeyConstraint(
-            ["tenant_id", "author_user_id"], ["users.tenant_id", "users.id"], name="fk_support_messages_member"
+            ["tenant_id", "author_user_id"],
+            ["users.tenant_id", "users.id"],
+            name="fk_support_messages_member",
         ),
         CheckConstraint(
             "(author_user_id IS NULL) <> (author_account_id IS NULL)", name="one_author"

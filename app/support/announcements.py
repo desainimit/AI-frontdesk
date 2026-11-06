@@ -5,7 +5,7 @@ Closing it hides it for that person only.
 """
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -55,7 +55,7 @@ class SaveAnnouncement(BaseModel):
     body: str = Field(default="", max_length=1000)
     tone: Tone = "info"
     everyone: bool = True
-    tenant_ids: list[UUID] = Field(default_factory=list, max_length=MAX_CLINICS)
+    tenant_ids: list[UUID] = Field(default_factory=lambda: list[UUID](), max_length=MAX_CLINICS)
     # Missing: from now.
     starts_at: datetime | None = None
     ends_at: datetime | None = None
@@ -106,7 +106,10 @@ class ClinicAnnouncementService:
                 .order_by(Announcement.starts_at.desc())
                 .limit(3)
             )
-            return [Banner(id=row.id, title=row.title, body=row.body, tone=row.tone) for row in rows]  # type: ignore[arg-type]
+            return [
+                Banner(id=row.id, title=row.title, body=row.body, tone=cast(Tone, row.tone))
+                for row in rows
+            ]
 
     async def dismiss(self, context: RequestContext, announcement_id: UUID) -> None:
         require_permission(context, Permission.TENANT_READ)
@@ -130,7 +133,9 @@ class PlatformAnnouncementService:
         require_platform_permission(context, PlatformPermission.TENANT_READ)
         async with self._sessions.begin() as db:
             await platform_scope(db, context)
-            rows = list(await db.scalars(select(Announcement).order_by(Announcement.starts_at.desc())))
+            rows = list(
+                await db.scalars(select(Announcement).order_by(Announcement.starts_at.desc()))
+            )
             return await _views(db, rows)
 
     async def create(self, context: PlatformContext, command: SaveAnnouncement) -> AnnouncementView:
@@ -191,7 +196,12 @@ class PlatformAnnouncementService:
 
 
 def _apply(row: Announcement, command: SaveAnnouncement) -> None:
-    row.title, row.body, row.tone, row.everyone = command.title, command.body, command.tone, command.everyone
+    row.title, row.body, row.tone, row.everyone = (
+        command.title,
+        command.body,
+        command.tone,
+        command.everyone,
+    )
     if command.starts_at is not None:
         row.starts_at = command.starts_at
     row.ends_at = command.ends_at
@@ -203,7 +213,9 @@ async def _set_clinics(db: AsyncSession, announcement_id: UUID, command: SaveAnn
         known = set(await db.scalars(select(Tenant.id).where(Tenant.id.in_(wanted))))
         if known != set(wanted):
             raise NotFoundError()
-    await db.execute(delete(AnnouncementClinic).where(AnnouncementClinic.announcement_id == announcement_id))
+    await db.execute(
+        delete(AnnouncementClinic).where(AnnouncementClinic.announcement_id == announcement_id)
+    )
     if wanted:
         await db.execute(
             insert(AnnouncementClinic).values(
@@ -241,7 +253,7 @@ async def _views(db: AsyncSession, rows: list[Announcement]) -> list[Announcemen
             id=row.id,
             title=row.title,
             body=row.body,
-            tone=row.tone,  # type: ignore[arg-type]
+            tone=cast(Tone, row.tone),
             everyone=row.everyone,
             clinics=clinics[row.id],
             starts_at=row.starts_at,

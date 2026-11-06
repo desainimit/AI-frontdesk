@@ -172,4 +172,6 @@ async def platform_support_change(
     context: PlatformIdentity,
     database: DatabaseDependency,
 ) -> SupportThread:
-    return await PlatformSupportService(database.session_factory).change(context, ticket_id, command)
+    return await PlatformSupportService(database.session_factory).change(
+        context, ticket_id, command
+    )

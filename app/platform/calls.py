@@ -18,7 +18,9 @@ from app.platform.policies import PlatformContext, PlatformPermission, require_p
 from app.tenants.models import Tenant
 
 CallState = Literal["live", "recent"]
-ReviewReason = Literal["transferred", "needs_follow_up", "unavailable", "safety", "human_review", "failed"]
+ReviewReason = Literal[
+    "transferred", "needs_follow_up", "unavailable", "safety", "human_review", "failed"
+]
 
 # A call still marked active after this long lost its ending; it isn't shown as live.
 LIVE_WINDOW = timedelta(hours=2)

@@ -30,9 +30,7 @@ TABLES = ("users", "tenant_roles", "audit_events")
 
 def upgrade() -> None:
     for table in TABLES:
-        op.execute(
-            f"CREATE POLICY platform_read ON {table} FOR SELECT USING ({PLATFORM_ADMIN})"
-        )
+        op.execute(f"CREATE POLICY platform_read ON {table} FOR SELECT USING ({PLATFORM_ADMIN})")
     op.execute(
         """
         CREATE FUNCTION protect_platform_admins() RETURNS trigger

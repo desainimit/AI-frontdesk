@@ -119,7 +119,12 @@ class PlatformActivityService:
             return found
 
     async def clinic_log(
-        self, context: PlatformContext, tenant_id: UUID, limit: int, offset: int, where: ActivityFilter
+        self,
+        context: PlatformContext,
+        tenant_id: UUID,
+        limit: int,
+        offset: int,
+        where: ActivityFilter,
     ) -> list[ClinicActivity]:
         """One clinic's own activity log, newest first."""
         require_platform_permission(context, PlatformPermission.SUPPORT_AUDIT_READ)
@@ -131,7 +136,8 @@ class PlatformActivityService:
             query = (
                 select(AuditEvent, User.display_name, admin.email)
                 .outerjoin(
-                    User, and_(User.tenant_id == AuditEvent.tenant_id, User.id == AuditEvent.actor_id)
+                    User,
+                    and_(User.tenant_id == AuditEvent.tenant_id, User.id == AuditEvent.actor_id),
                 )
                 .outerjoin(admin, admin.id == AuditEvent.platform_user_id)
                 .where(AuditEvent.tenant_id == tenant_id)
@@ -143,7 +149,9 @@ class PlatformActivityService:
             if where.until:
                 query = query.where(AuditEvent.created_at <= where.until)
             rows = await db.execute(
-                query.order_by(AuditEvent.created_at.desc(), AuditEvent.id).limit(limit).offset(offset)
+                query.order_by(AuditEvent.created_at.desc(), AuditEvent.id)
+                .limit(limit)
+                .offset(offset)
             )
             found = [
                 ClinicActivity(

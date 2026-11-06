@@ -58,7 +58,9 @@ class PlatformVoiceService:
         async with self._sessions.begin() as db:
             await platform_scope(db, context)
             await db.execute(delete(PlatformVoice))
-            db.add_all(PlatformVoice(voice_id=voice.id, name=voice.name) for voice in unique.values())
+            db.add_all(
+                PlatformVoice(voice_id=voice.id, name=voice.name) for voice in unique.values()
+            )
             db.add(
                 PlatformAuditEvent(
                     user_id=context.user_id, action="voices_saved", request_id=context.request_id
@@ -71,5 +73,7 @@ class PlatformVoiceService:
 
 
 async def _allowed(db: AsyncSession) -> list[AllowedVoice]:
-    rows = await db.scalars(select(PlatformVoice).order_by(PlatformVoice.name, PlatformVoice.voice_id))
+    rows = await db.scalars(
+        select(PlatformVoice).order_by(PlatformVoice.name, PlatformVoice.voice_id)
+    )
     return [AllowedVoice(id=row.voice_id, name=row.name) for row in rows]

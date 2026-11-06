@@ -38,7 +38,7 @@ class SaveFlag(BaseModel):
     model_config = ConfigDict(extra="forbid")
     everyone: bool
     # Clinics that have it while it isn't on for everyone; kept when it is.
-    tenant_ids: list[UUID] = Field(default_factory=list, max_length=MAX_CLINICS)
+    tenant_ids: list[UUID] = Field(default_factory=lambda: list[UUID](), max_length=MAX_CLINICS)
 
 
 class ClinicFlag(BaseModel):
@@ -55,7 +55,9 @@ class SetClinicFlag(BaseModel):
 
 async def enabled_for(session: AsyncSession, tenant_id: UUID) -> list[FeatureKey]:
     """The features one clinic has. Runs inside that clinic's own scope."""
-    chosen = exists().where(FeatureFlagClinic.key == FeatureFlag.key, FeatureFlagClinic.tenant_id == tenant_id)
+    chosen = exists().where(
+        FeatureFlagClinic.key == FeatureFlag.key, FeatureFlagClinic.tenant_id == tenant_id
+    )
     keys = await session.scalars(
         select(FeatureFlag.key).where(or_(FeatureFlag.everyone, chosen)).order_by(FeatureFlag.key)
     )
@@ -77,7 +79,9 @@ class PlatformFlagService:
         require_platform_permission(context, PlatformPermission.TENANT_UPDATE)
         async with self._sessions.begin() as db:
             await platform_scope(db, context)
-            flag = await db.scalar(select(FeatureFlag).where(FeatureFlag.key == key).with_for_update())
+            flag = await db.scalar(
+                select(FeatureFlag).where(FeatureFlag.key == key).with_for_update()
+            )
             if flag is None:
                 raise NotFoundError()
             wanted = set(command.tenant_ids)
@@ -166,7 +170,9 @@ async def _views(db: AsyncSession) -> list[FlagView]:
 async def _clinic_flags(db: AsyncSession, tenant_id: UUID) -> list[ClinicFlag]:
     everyone = {flag.key: flag.everyone for flag in await db.scalars(select(FeatureFlag))}
     chosen = set(
-        await db.scalars(select(FeatureFlagClinic.key).where(FeatureFlagClinic.tenant_id == tenant_id))
+        await db.scalars(
+            select(FeatureFlagClinic.key).where(FeatureFlagClinic.tenant_id == tenant_id)
+        )
     )
     result: list[ClinicFlag] = []
     for key in FEATURE_KEYS:

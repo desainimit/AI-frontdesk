@@ -85,7 +85,9 @@ class PlatformPeopleService:
                     Account.id.in_(select(User.account_id).where(User.tenant_id == tenant_id))
                 )
             accounts = list(
-                await db.scalars(query.order_by(Account.email, Account.id).limit(limit).offset(offset))
+                await db.scalars(
+                    query.order_by(Account.email, Account.id).limit(limit).offset(offset)
+                )
             )
             return await _views(db, accounts)
 
@@ -116,7 +118,12 @@ class PlatformPeopleService:
                 account.is_active = command.is_active
                 if not command.is_active:
                     await revoke_sessions(db, account.id)
-                _audit(db, context, "account_unlocked" if command.is_active else "account_locked", account.id)
+                _audit(
+                    db,
+                    context,
+                    "account_unlocked" if command.is_active else "account_locked",
+                    account.id,
+                )
                 await db.flush()
             return (await _views(db, [account]))[0]
 
@@ -153,7 +160,9 @@ async def _views(db: AsyncSession, accounts: list[Account]) -> list[PlatformAcco
     rows = await db.execute(
         select(User, Tenant.name, TenantRole.name)
         .join(Tenant, Tenant.id == User.tenant_id)
-        .join(TenantRole, (TenantRole.tenant_id == User.tenant_id) & (TenantRole.id == User.role_id))
+        .join(
+            TenantRole, (TenantRole.tenant_id == User.tenant_id) & (TenantRole.id == User.role_id)
+        )
         .where(User.account_id.in_(ids))
         .order_by(Tenant.name, Tenant.id)
     )
