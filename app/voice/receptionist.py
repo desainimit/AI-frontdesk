@@ -28,7 +28,7 @@ from app.conversation.store import ConversationStateStore
 from app.core.database.rls import set_tenant_scope
 from app.core.errors import ApplicationError
 from app.core.settings import Settings
-from app.languages import family, name_in
+from app.languages import as_speaker, family, name_in
 from app.languages import language as registry_language
 from app.safety import handover
 from app.safety.messages import transfer_failed_message
@@ -164,8 +164,13 @@ class CallReceptionist:
             state.language, text, self._acks, self._last_ack, mood.current, fresh=fresh(state)
         )
         if ack is not None and comforting(mood.current):
+            ack = as_speaker(ack, state.language, self._gender)
             mood.comforted_with = ack
         return ack
+
+    @property
+    def _gender(self) -> str:
+        return self.session.configuration.receptionist.persona_gender
 
     def _delivery(self) -> Delivery:
         """How the receptionist sounds now. Asked for each sentence, so an alarm or a
@@ -226,7 +231,10 @@ class CallReceptionist:
         language = self.state.language
         lines = [(line, NEUTRAL) for line in all_acknowledgements(language)]
         if self.state.mood_state.enabled:
-            lines += all_comforts(language)
+            lines += [
+                (as_speaker(line, language, self._gender), delivery)
+                for line, delivery in all_comforts(language)
+            ]
 
         async def warm() -> None:
             for line, delivery in lines:

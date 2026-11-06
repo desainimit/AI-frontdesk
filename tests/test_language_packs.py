@@ -20,8 +20,9 @@ from app.safety.messages import emergency_message
 from app.safety.numbers import clinic_country, emergency_lines
 from app.safety.rules import deterministic_rule
 
-# Hindi and Gujarati end a polite request with "na"; no other language has it.
-MAY_BE_EMPTY = {"soft_no", "transfer_agree", "latin_words", "clock"}
+# Hindi and Gujarati end a polite request with "na"; no other language has it. English
+# says nothing differently for a male assistant.
+MAY_BE_EMPTY = {"soft_no", "transfer_agree", "latin_words", "clock", "masculine"}
 
 
 def placeholders(value: str) -> set[str]:

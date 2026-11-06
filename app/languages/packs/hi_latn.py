@@ -24,6 +24,7 @@ PACK = LanguagePack(
         "language_offer": "Maaf kijiye, abhi {heard} mein baat nahi ho payegi. Hum {offer} mein baat kar sakte hain.",
         "word_or": "ya",
         "hello_name": "Namaste {name} ji!",
+        "ai_disclosure": "Bata doon, main clinic ki AI assistant hoon.",
         "access_denied": "Access confirm nahi ho saka. Kripya reception se baat karein.",
         "identified": "Is call ke liye reception-authorized access active hai.",
         "identity_required": "Verification ke baad reception se call access code lein.",
@@ -164,6 +165,13 @@ PACK = LanguagePack(
     ending="\\b(?:rakh(?:ta|ti|te)? (?:hoon|hu|hun|do|dijiye|rahe)|phone rakh\\w*|band kar\\w*|bas itna|aur kuch nahi)\\b",
     anything_else="kuch aur",
     farewell="dhyan rakh|khayal rakh|din shubh",
+    masculine={
+        "samajh gayi": "samajh gaya",
+        "samajh rahi hoon": "samajh raha hoon",
+        "bol rahi hoon": "bol raha hoon",
+        "kar sakti hoon": "kar sakta hoon",
+        "clinic ki AI assistant": "clinic ka AI assistant",
+    },
     unfinished=frozenset(
         {"aur", "ek", "ka", "ke", "ki", "ko", "lekin", "matlab", "mein", "se", "toh"}
     ),
@@ -258,6 +266,7 @@ PACK = LanguagePack(
     script_rule='Hinglish: Hindi with English words mixed in the way they speak, written in Latin letters ("Ji, kal shaam saadhe paanch baje khaali hai."). Never plain English, never Devanagari',
     clinic_texts={
         "greeting": "{clinic} mein call karne ke liye dhanyavaad! Bataiye, aapki kya madad ki ja sakti hai?",
+        "greeting_named": "Namaste, {clinic} se main {assistant} bol rahi hoon. Bataiye, main aapki kya madad kar sakti hoon?",
         "unknown_answer": "Yeh jaankari abhi mere paas nahi hai. Aapka sawaal team tak pahunchaya ja sakta hai, taaki woh aapse sampark karein.",
         "confirmation_text": "Namaste {{patient_name}}, {{clinic_name}} mein {{provider_name}} ke saath aapki appointment {{starts_at}} ko book ho gayi hai. Aapka appointment number {{appointment_number}} hai. Badlaav ke liye is message ka reply karein.",
         "reminder_text": "Namaste {{patient_name}}, yaad dila dein: {{clinic_name}} mein {{provider_name}} ke saath aapki appointment {{starts_at}} ko hai (appointment {{appointment_number}}). Badlaav ke liye is message ka reply karein.",

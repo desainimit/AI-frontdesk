@@ -24,6 +24,7 @@ PACK = LanguagePack(
         "language_offer": "Entschuldigung, {heard} sprechen wir im Moment nicht. Wir können {offer} sprechen.",
         "word_or": "oder",
         "hello_name": "Hallo {name}!",
+        "ai_disclosure": "Kurz zur Info: Ich bin die KI-Assistentin der Praxis.",
         "access_denied": "Der Zugriff konnte nicht bestätigt werden. Bitte wenden Sie sich an den Empfang.",
         "identified": "Der vom Empfang genehmigte Zugriff ist für diesen Anruf aktiv.",
         "identity_required": "Bitte lassen Sie sich nach der Überprüfung vom Empfang einen Zugangscode geben.",
@@ -129,6 +130,9 @@ PACK = LanguagePack(
     ending="\\b(?:tschüss|tschuss|auf wiederhören|das ist alles|nichts weiter)\\b",
     anything_else="noch etwas",
     farewell="\\b(?:auf wiederhören|alles gute|schönen tag)\\b",
+    masculine={
+        "die KI-Assistentin": "der KI-Assistent",
+    },
     unfinished=frozenset(
         {"aber", "das", "dass", "der", "ein", "eine", "für", "mein", "mit", "oder", "und", "weil"}
     ),
@@ -167,6 +171,7 @@ PACK = LanguagePack(
     script_rule="everyday spoken German, addressing the person as Sie",
     clinic_texts={
         "greeting": "Danke für Ihren Anruf bei {clinic}! Wie kann ich Ihnen heute helfen?",
+        "greeting_named": "Danke für Ihren Anruf bei {clinic}, hier ist {assistant}. Wie kann ich Ihnen heute helfen?",
         "unknown_answer": "Hm, das habe ich gerade nicht vorliegen. Ich kann Ihre Frage an das Team weitergeben, damit es sich bei Ihnen meldet.",
         "confirmation_text": "Hallo {{patient_name}}, Ihr Termin bei {{clinic_name}} mit {{provider_name}} ist für {{starts_at}} gebucht. Ihre Terminnummer ist {{appointment_number}}. Antworten Sie auf diese Nachricht, wenn Sie ihn ändern möchten.",
         "reminder_text": "Hallo {{patient_name}}, eine Erinnerung an Ihren Termin bei {{clinic_name}} mit {{provider_name}} am {{starts_at}} (Termin {{appointment_number}}). Antworten Sie auf diese Nachricht, wenn Sie ihn ändern möchten.",

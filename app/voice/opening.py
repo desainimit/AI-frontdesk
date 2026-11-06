@@ -21,11 +21,16 @@ class Line:
     cache: bool = True
 
 
-def opening(greeting: str, *, hello: str | None, closed: str | None) -> list[Line]:
+def opening(
+    greeting: str, *, hello: str | None, closed: str | None, disclosure: str | None = None
+) -> list[Line]:
+    """`disclosure` ("I'm the clinic's AI assistant.") and `closed` go after the
+    greeting and before its question."""
     lines = [Line(hello, record=False, cache=False)] if hello else []
-    if not closed:
+    notices = [Line(text) for text in (disclosure, closed) if text]
+    if not notices:
         return [*lines, Line(greeting)]
     match = _LAST_QUESTION.match(greeting.strip())
     if match is None:
-        return [*lines, Line(greeting), Line(closed)]
-    return [*lines, Line(match["body"]), Line(closed), Line(match["question"])]
+        return [*lines, Line(greeting), *notices]
+    return [*lines, Line(match["body"]), *notices, Line(match["question"])]

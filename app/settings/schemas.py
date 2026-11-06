@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 from app.ai.catalog import APPOINTMENT_TOOLS, SAFE_READ_TOOLS, SUPPORT_TOOLS
 from app.calls.verification import VerificationPolicy
 from app.conversation.locales import LanguagePolicy
-from app.languages import family, known, normalize, pack
+from app.languages import as_speaker, family, known, normalize, pack
+
+# A greeting's places for the assistant's name and the clinic's.
+ASSISTANT, CLINIC = "{assistant}", "{clinic}"
+PERSONA_NAME = r"^[^\n{}<>]*$"
 
 TEMPLATE_VARIABLES = frozenset(
     {
@@ -83,8 +87,17 @@ class HoursSettings(Section):
 class ReceptionistSettings(Section):
     greeting: str = Field(min_length=1, max_length=1000)
     tone: Literal["professional", "friendly", "concise"] = "friendly"
-    # The name the receptionist gives when asked; empty, it does not use one.
-    persona_name: str = Field(default="", max_length=40, pattern=r"^[^\n{}<>]*$")
+    # The assistant's name, said in the greeting and whenever a caller asks; empty, it
+    # does not use one. A greeting says it where it has "{assistant}".
+    persona_name: str = Field(default="", max_length=40, pattern=PERSONA_NAME)
+    # The name as written in the clinic's other languages ("प्रिया"), by language code;
+    # a language without its own says persona_name.
+    persona_names: dict[str, str] = Field(default_factory=dict[str, str], max_length=8)
+    # How the assistant speaks of itself where a language marks it ("सकती"/"सकता").
+    # Match it to the voice.
+    persona_gender: Literal["female", "male"] = "female"
+    # Say at the start of every call that this is the clinic's AI assistant.
+    disclose_ai: bool = False
     # An ElevenLabs voice for this clinic; empty, the voice connection's own voice.
     voice_id: str = Field(default="", pattern=r"^([A-Za-z0-9]{20})?$")
     instructions: str = Field(default="", max_length=4000)
@@ -106,8 +119,37 @@ class ReceptionistSettings(Section):
     def by_language(cls, values: dict[str, str]) -> dict[str, str]:
         return _by_language(values)
 
+    @field_validator("persona_names")
+    @classmethod
+    def names_by_language(cls, values: dict[str, str]) -> dict[str, str]:
+        names = _by_language(values)
+        if any(len(name) > 40 or not re.fullmatch(PERSONA_NAME, name) for name in names.values()):
+            raise ValueError("Keep each name under 40 characters, on one line, without { } < >")
+        return names
+
+    @model_validator(mode="after")
+    def named_greeting(self) -> "ReceptionistSettings":
+        greetings = (self.greeting, *self.greetings.values())
+        if not self.persona_name and any(ASSISTANT in text for text in greetings):
+            raise ValueError("Give the assistant a name to use {assistant} in a greeting")
+        if self.persona_names and not self.persona_name:
+            raise ValueError("Give the assistant a name before its name in other languages")
+        return self
+
+    def name_in(self, language: str) -> str:
+        """The assistant's name as written in `language`; empty when it has none."""
+        return self.persona_names.get(normalize(language)) or self.persona_name
+
     def greeting_in(self, language: str, clinic_name: str) -> str:
-        return self._in(language, self.greeting, self.greetings, "greeting", clinic_name)
+        """The greeting in `language`, with the assistant's name and the clinic's in it."""
+        text = self._in(language, self.greeting, self.greetings, "greeting", clinic_name)
+        return text.replace(ASSISTANT, self.name_in(language)).replace(CLINIC, clinic_name)
+
+    def disclosure_in(self, language: str) -> str | None:
+        """That this is the clinic's AI assistant, when the clinic says so on every call."""
+        if not self.disclose_ai:
+            return None
+        return as_speaker(pack(language).messages["ai_disclosure"], language, self.persona_gender)
 
     def unknown_answer_in(self, language: str, clinic_name: str) -> str:
         return self._in(
@@ -122,6 +164,10 @@ class ReceptionistSettings(Section):
             self.languages.default_language
         ):
             return main
+        if key == "greeting" and self.persona_name:
+            # The product's wording that gives the name, in the assistant's own words.
+            named = as_speaker(pack(code).clinic_texts["greeting_named"], code, self.persona_gender)
+            return named.format(clinic=clinic_name, assistant=self.name_in(code))
         return pack(code).clinic_texts[key].format(clinic=clinic_name)
 
     @property

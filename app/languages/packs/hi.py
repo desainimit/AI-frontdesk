@@ -24,6 +24,7 @@ PACK = LanguagePack(
         "language_offer": "माफ़ कीजिए, अभी {heard} में बात नहीं हो पाएगी। हम {offer} में बात कर सकते हैं।",
         "word_or": "या",
         "hello_name": "नमस्ते {name} जी!",
+        "ai_disclosure": "बता दूँ, मैं क्लिनिक की AI असिस्टेंट हूँ।",
         "access_denied": "पहचान की पुष्टि नहीं हो सकी। कृपया रिसेप्शन से संपर्क करें।",
         "identified": "इस कॉल के लिए रिसेप्शन द्वारा अनुमत पहुँच सक्रिय है।",
         "identity_required": "जाँच के बाद कृपया रिसेप्शन से कॉल एक्सेस कोड लें।",
@@ -132,6 +133,13 @@ PACK = LanguagePack(
     ending="बाय|फ़ोन रख|फोन रख|रखता हूँ|रखती हूँ|बस इतना|और कुछ नहीं",
     anything_else="कुछ और",
     farewell="ध्यान रख|दिन शुभ|अलविदा",
+    masculine={
+        "समझ गई": "समझ गया",
+        "समझ रही हूँ": "समझ रहा हूँ",
+        "बोल रही हूँ": "बोल रहा हूँ",
+        "कर सकती हूँ": "कर सकता हूँ",
+        "क्लिनिक की AI असिस्टेंट": "क्लिनिक का AI असिस्टेंट",
+    },
     unfinished=frozenset(
         {
             "अगर",
@@ -231,6 +239,7 @@ PACK = LanguagePack(
     script_rule='Hindi in Devanagari script, the everyday spoken Hindi of a receptionist. English words people use in Hindi (appointment, time, doctor) stay in Latin letters ("जी, कल शाम के लिए कोई time खाली नहीं है।"), but never a whole English sentence, and never English written in Devanagari (not "लेट मी चेक")',
     clinic_texts={
         "greeting": "{clinic} में कॉल करने के लिए धन्यवाद! बताइए, आपकी क्या मदद की जा सकती है?",
+        "greeting_named": "नमस्ते, {clinic} से मैं {assistant} बोल रही हूँ। बताइए, मैं आपकी क्या मदद कर सकती हूँ?",
         "unknown_answer": "यह जानकारी अभी मेरे पास नहीं है। आपका सवाल टीम तक पहुँचाया जा सकता है, ताकि वे आपसे संपर्क करें।",
         "confirmation_text": "नमस्ते {{patient_name}}, {{clinic_name}} में {{provider_name}} के साथ आपकी अपॉइंटमेंट {{starts_at}} को बुक हो गई है। आपका अपॉइंटमेंट नंबर {{appointment_number}} है। बदलाव के लिए इस संदेश का जवाब दें।",
         "reminder_text": "नमस्ते {{patient_name}}, याद दिला दें: {{clinic_name}} में {{provider_name}} के साथ आपकी अपॉइंटमेंट {{starts_at}} को है (अपॉइंटमेंट {{appointment_number}})। बदलाव के लिए इस संदेश का जवाब दें।",

@@ -108,11 +108,21 @@ the transcript keeps a cut sentence only as far as the caller heard it and the m
 told what went unsaid. A noise with no words after it: the reply carries on after 1.5 s.
 
 **Sounding like a person.** The voice prompt is a short spoken-style guide; the clinic's
-tone becomes concrete instructions; `receptionist.persona_name` is given when asked and
-`receptionist.voice_id` picks an ElevenLabs voice (`GET /settings/voices` lists them with
-their samples, free). Times, phone numbers and codes are rewritten the way a person reads
-them before they are spoken (`app/ai/speech_text.py`); the transcript keeps the written
-form. Asked directly, the receptionist says it is the clinic's virtual receptionist.
+tone becomes concrete instructions; `receptionist.voice_id` picks an ElevenLabs voice
+(`GET /settings/voices` lists them with their samples and gender, free). Times, phone
+numbers and codes are rewritten the way a person reads them before they are spoken
+(`app/ai/speech_text.py`); the transcript keeps the written form.
+
+**The assistant's identity.** `receptionist.persona_name` is the assistant's name, with
+`persona_names` for how it is written in other languages ("प्रिया"). A greeting says it
+where it has `{assistant}` (and the clinic's name where it has `{clinic}`); a language
+without the clinic's own greeting uses the pack's `greeting_named`. `persona_gender`
+(female or male) decides how the assistant speaks of itself where a language marks it:
+the packs are written for a woman and `LanguagePack.masculine` turns their phrases into a
+man's ("बोल रहा हूँ"), for the greeting, the disclosure and the comfort lines, and the
+prompt says which forms to use. `disclose_ai` adds "I'm the clinic's AI assistant" after
+the greeting and before its question on every call; new clinics in Europe start with it
+on. Asked directly, the receptionist says it is the clinic's AI assistant, by name.
 
 **Memory.** A call keeps up to 200 turns; the model sees the last 40 word for word and a
 running summary of the older part, written in the background by the quicker model. It

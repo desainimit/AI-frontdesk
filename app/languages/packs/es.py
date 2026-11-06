@@ -24,6 +24,7 @@ PACK = LanguagePack(
         "language_offer": "Lo siento, ahora no podemos hablar en {heard}. Podemos hablar en {offer}.",
         "word_or": "o",
         "hello_name": "¡Hola, {name}!",
+        "ai_disclosure": "Para que lo sepa, soy la asistente de IA de la clínica.",
         "access_denied": "No se pudo confirmar el acceso. Contacte con recepción.",
         "identified": "El acceso autorizado por recepción está activo para esta llamada.",
         "identity_required": "Solicite un código de acceso para la llamada en recepción después de la verificación.",
@@ -129,6 +130,9 @@ PACK = LanguagePack(
     ending="\\b(?:adiós|adios|hasta luego|eso es todo|nada más)\\b",
     anything_else="algo más",
     farewell="\\b(?:adiós|que le vaya bien|cuídese|hasta luego)\\b",
+    masculine={
+        "soy la asistente": "soy el asistente",
+    },
     unfinished=frozenset(
         {"con", "de", "el", "la", "mi", "o", "para", "pero", "porque", "que", "un", "una", "y"}
     ),
@@ -167,6 +171,7 @@ PACK = LanguagePack(
     script_rule="everyday spoken Spanish, addressing the person as usted",
     clinic_texts={
         "greeting": "¡Gracias por llamar a {clinic}! ¿En qué puedo ayudarle hoy?",
+        "greeting_named": "Gracias por llamar a {clinic}, le atiende {assistant}. ¿En qué puedo ayudarle hoy?",
         "unknown_answer": "Mmm, no tengo esa información a mano. Puedo pasar su pregunta al equipo para que le respondan.",
         "confirmation_text": "Hola {{patient_name}}, su cita en {{clinic_name}} con {{provider_name}} está reservada para el {{starts_at}}. Su número de cita es {{appointment_number}}. Responda a este mensaje si necesita cambiarla.",
         "reminder_text": "Hola {{patient_name}}, le recordamos su cita en {{clinic_name}} con {{provider_name}} el {{starts_at}} (cita {{appointment_number}}). Responda a este mensaje si necesita cambiarla.",

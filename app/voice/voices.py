@@ -5,7 +5,7 @@ listen to them makes no speech and costs nothing.
 """
 
 import logging
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import UUID
 
 import httpx
@@ -25,6 +25,8 @@ class VoiceOption(BaseModel):
     name: str
     description: str = ""
     preview_url: str | None = None
+    # As ElevenLabs labels it, so a clinic can match the voice to its assistant.
+    gender: Literal["female", "male"] | None = None
 
 
 async def voice_key(app: FastAPI, settings: Settings, tenant_id: UUID) -> SecretStr | None:
@@ -57,6 +59,12 @@ async def uses_own_voice_account(app: FastAPI, tenant_id: UUID) -> bool:
         isinstance(resolver, TenantIntegrationResolver)
         and (await resolver.active(tenant_id, "tts")) is not None
     )
+
+
+def _gender(labels: object) -> Literal["female", "male"] | None:
+    value = cast(dict[str, Any], labels).get("gender") if isinstance(labels, dict) else None
+    lowered = value.strip().lower() if isinstance(value, str) else ""
+    return "female" if lowered == "female" else "male" if lowered == "male" else None
 
 
 async def list_voices(
@@ -104,6 +112,7 @@ async def list_voices(
                     name=name[:100],
                     description=description[:200],
                     preview_url=preview if isinstance(preview, str) else None,
+                    gender=_gender(labels),
                 )
             )
     return voices[:MAX_VOICES]

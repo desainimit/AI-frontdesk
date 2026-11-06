@@ -219,6 +219,16 @@ def name_in(code: str, language: str) -> str:
     return names[0].title() if names[0].isascii() else names[0]
 
 
+def as_speaker(text: str, language: str, gender: str) -> str:
+    """`text`, one of the product's own lines, in the words of the clinic's assistant:
+    the packs are written for a woman, and a man says some words differently."""
+    if gender != "male":
+        return text
+    for feminine, masculine in pack(language).masculine.items():
+        text = text.replace(feminine, masculine)
+    return text
+
+
 def family(value: str) -> str:
     """The spoken language: Hinglish is Hindi."""
     code = normalize(value)

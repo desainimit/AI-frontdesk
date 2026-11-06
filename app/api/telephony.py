@@ -923,6 +923,7 @@ async def run_media(
                                 closed=None
                                 if opened_while_open
                                 else spoken(language, "closed_now"),
+                                disclosure=configuration.receptionist.disclosure_in(language),
                             ),
                         )
                 except TTSError as error:

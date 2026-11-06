@@ -44,6 +44,8 @@ def default_settings(clinic_name: str, timezone: str = DEFAULT_TIMEZONE) -> Clin
         receptionist=ReceptionistSettings(
             # No "Hi": a caller the clinic knows has just heard "Hi Nimit!".
             greeting=f"Thanks for calling {clinic_name}! How can I help you today?",
+            # The EU AI Act asks that people know when they talk to an AI.
+            disclose_ai=timezone.startswith("Europe/"),
             instructions=(
                 "You are the front desk of this clinic, on the phone and by text. Be friendly, "
                 "short and clear, like an experienced receptionist.\n\n"

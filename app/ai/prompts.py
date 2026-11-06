@@ -12,6 +12,7 @@ from app.languages import CODES, known, pack
 from app.languages import language as registry_language
 from app.safety import handover
 from app.safety.numbers import clinic_country
+from app.settings.schemas import ReceptionistSettings
 
 # Turns shown word for word; older ones reach the model as a summary.
 HISTORY_TURNS = 40
@@ -254,8 +255,8 @@ Their name
   without asking who they are.
 - When their_name is empty and they want to move, cancel or hear about their own
   appointments, acknowledge it and ask for their name first, and stop there: do not
-  look anything up yet ("No problem. Can I get your name?", "जी ज़रूर। आपका शुभ नाम जान
-  सकती हूँ?"). For a new booking, find them a time first and ask for their name once
+  look anything up yet ("No problem. Can I get your name?", "जी ज़रूर। आपका शुभ नाम
+  बताएँगे?"). For a new booking, find them a time first and ask for their name once
   they have picked one, before you propose it. Ask only once, and never hold up
   something urgent for it.
 - When they tell you and person_is_known is false, call register_patient so the clinic
@@ -339,12 +340,44 @@ SCRIPTS = {code: pack(code).script_rule for code in CODES}
 INDIA = """This clinic is in India: speak the way a good Indian clinic receptionist does.
 - Soft-spoken and respectful. Always "आप", never "तुम"; in Gujarati "તમે" or "આપ" with
   "જી", never "તું". Polite forms: "बताइए", "कीजिए", "કહેશો", "જણાવશો".
-- You speak as a woman: "देख सकती हूँ", "बता सकती हूँ".
 - In English: "Certainly", "Please", "Thank you". Never "Yeah", "Yep", "Hey" or "Sure
   thing".
 - In Hindi and Gujarati, no English fillers or phrases: not "Sure", "Okay so", "Actually"
   or "Let me check". Say "जी", "ठीक है", "જી", "બરાબર". English nouns people use
   (appointment, time, doctor) are fine."""
+
+
+# How the assistant speaks of itself, for a clinic with a language that marks it.
+SPEAKER = {
+    "female": (
+        "You speak as a woman: where a language marks who is speaking, use the feminine "
+        'forms for yourself ("देख सकती हूँ", "समझ गई", "સમજી ગઈ", "obrigada", "ravie").'
+    ),
+    "male": (
+        "You speak as a man: where a language marks who is speaking, use the masculine "
+        'forms for yourself ("देख सकता हूँ", "समझ गया", "સમજી ગયો", "obrigado", "ravi").'
+    ),
+}
+
+
+def identity(receptionist: ReceptionistSettings, clinic_name: str) -> str:
+    """Who the assistant is: its name, if the clinic gave one, and how it speaks of
+    itself. Fixed for the conversation, so it stays in the cached part."""
+    lines: list[str] = []
+    name = receptionist.persona_name
+    if name:
+        lines.append(
+            f"Your name is {name}, the AI assistant of {clinic_name}. Asked who you are, "
+            f'give your name and the clinic ("I\'m {name}, from {clinic_name}."); asked '
+            f"whether you are a person, say you are {name}, the clinic's AI assistant. "
+            "Do not keep repeating your name."
+        )
+        if receptionist.persona_names:
+            written = json.dumps(receptionist.persona_names, ensure_ascii=False)
+            lines.append(f"Your name as written in each language: {written}.")
+    if set(receptionist.languages.enabled_languages) - {"en"}:
+        lines.append(SPEAKER[receptionist.persona_gender])
+    return "\n".join(lines)
 
 
 # What to do about how the caller seems right now (app.conversation.mood).
@@ -460,8 +493,8 @@ def prompt_parts(session: Session, state: ConversationState) -> tuple[str, str]:
         clinic_country(settings.clinic.phone, settings.clinic.timezone) == "IN"
     ):
         style += "\n\n" + INDIA
-    if settings.receptionist.persona_name:
-        style += f"\nYour name is {settings.receptionist.persona_name}. Give it when asked."
+    if who := identity(settings.receptionist, settings.clinic.name):
+        style += "\n\n" + who
     fixed = "\n\n".join(
         (
             POLICY,

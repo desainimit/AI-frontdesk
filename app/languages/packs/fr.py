@@ -24,6 +24,7 @@ PACK = LanguagePack(
         "language_offer": "Désolée, nous ne pouvons pas parler {heard} pour le moment. Nous pouvons parler {offer}.",
         "word_or": "ou",
         "hello_name": "Bonjour {name} !",
+        "ai_disclosure": "Pour information, je suis l'assistante IA du cabinet.",
         "access_denied": "L'accès n'a pas pu être confirmé. Contactez l'accueil.",
         "identified": "L'accès autorisé par l'accueil est actif pour cet appel.",
         "identity_required": "Demandez un code d'accès pour cet appel à l'accueil après vérification.",
@@ -129,6 +130,9 @@ PACK = LanguagePack(
     ending="\\b(?:au revoir|c'est tout|rien d'autre|bonne journée)\\b",
     anything_else="autre chose",
     farewell="\\b(?:au revoir|bonne journée|prenez soin)\\b",
+    masculine={
+        "l'assistante IA": "l'assistant IA",
+    },
     unfinished=frozenset(
         {"avec", "de", "et", "la", "le", "mais", "mon", "ou", "parce", "pour", "que", "un", "une"}
     ),
@@ -167,6 +171,7 @@ PACK = LanguagePack(
     script_rule="everyday spoken French, addressing the person as vous",
     clinic_texts={
         "greeting": "Merci d'avoir appelé {clinic} ! Comment puis-je vous aider aujourd'hui ?",
+        "greeting_named": "Merci d'avoir appelé {clinic}, {assistant} à l'appareil. Comment puis-je vous aider aujourd'hui ?",
         "unknown_answer": "Hmm, je n'ai pas cette information sous la main. Je peux transmettre votre question à l'équipe pour qu'elle vous réponde.",
         "confirmation_text": "Bonjour {{patient_name}}, votre rendez-vous chez {{clinic_name}} avec {{provider_name}} est réservé pour le {{starts_at}}. Votre numéro de rendez-vous est {{appointment_number}}. Répondez à ce message si vous devez le modifier.",
         "reminder_text": "Bonjour {{patient_name}}, petit rappel de votre rendez-vous chez {{clinic_name}} avec {{provider_name}} le {{starts_at}} (rendez-vous {{appointment_number}}). Répondez à ce message si vous devez le modifier.",

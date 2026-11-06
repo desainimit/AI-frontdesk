@@ -42,6 +42,7 @@ PACK = LanguagePack(
         "language_offer": "માફ કરશો, અત્યારે {heard}માં વાત થઈ શકશે નહીં. આપણે {offer}માં વાત કરી શકીએ.",
         "word_or": "અથવા",
         "hello_name": "નમસ્તે {name}જી!",
+        "ai_disclosure": "જણાવી દઉં, હું ક્લિનિકની AI આસિસ્ટન્ટ છું.",
         "test_mode": "આ પરીક્ષણ માટેની વાતચીત છે, તેથી કોઈ ફેરફાર થયો નથી. વાસ્તવિક વાતચીતમાં હું હવે પુષ્ટિ માગીશ.",
         "stopped": "તમને હવે અમારા તરફથી સંદેશા નહીં મળે. ફરી શરૂ કરવા માટે START લખીને જવાબ આપો.",
         "started": "સંદેશા ફરી શરૂ થયા છે. અમે કેવી રીતે મદદ કરી શકીએ?",
@@ -129,6 +130,10 @@ PACK = LanguagePack(
     ending="આવજો|ફોન મૂકું|બસ આટલું|બીજું કંઈ નહીં",
     anything_else="બીજું કંઈ",
     farewell="ધ્યાન રાખ|દિવસ શુભ|આવજો",
+    masculine={
+        "સમજી ગઈ": "સમજી ગયો",
+        "ક્લિનિકની AI આસિસ્ટન્ટ": "ક્લિનિકનો AI આસિસ્ટન્ટ",
+    },
     unfinished=frozenset({"અને", "એટલે", "કારણ", "કે", "જો", "તો", "પણ", "મને", "મારે"}),
     agree=frozenset(
         {
@@ -184,6 +189,7 @@ PACK = LanguagePack(
     script_rule="Gujarati in Gujarati script only, every sentence, never a Hindi word or Devanagari letters: a Gujarati caller is not a Hindi caller. Polite (તમે or આપ, with જી), with English words people use in Gujarati (appointment, time, doctor) in Latin letters, but never a whole English sentence. Keep names, codes and appointment facts as they are; understand Gujarati digits as well as 0-9. If a spoken date, time or number is unclear, ask; never guess a booking time",
     clinic_texts={
         "greeting": "{clinic}ને કૉલ કરવા બદલ આભાર! જણાવશો, હું તમારી શું મદદ કરી શકું?",
+        "greeting_named": "નમસ્તે, {clinic}માંથી હું {assistant} બોલું છું. જણાવશો, હું તમારી શું મદદ કરી શકું?",
         "unknown_answer": "આ માહિતી અત્યારે મારી પાસે નથી. તમારો પ્રશ્ન ટીમ સુધી પહોંચાડી શકાય, જેથી તેઓ તમારો સંપર્ક કરે.",
         "confirmation_text": "નમસ્તે {{patient_name}}, {{clinic_name}}માં {{provider_name}} સાથે તમારી મુલાકાત {{starts_at}} માટે બુક થઈ ગઈ છે. તમારો અપોઇન્ટમેન્ટ નંબર {{appointment_number}} છે. ફેરફાર માટે આ સંદેશનો જવાબ આપો.",
         "reminder_text": "નમસ્તે {{patient_name}}, યાદ અપાવીએ: {{clinic_name}}માં {{provider_name}} સાથે તમારી મુલાકાત {{starts_at}} છે (અપોઇન્ટમેન્ટ {{appointment_number}}). ફેરફાર માટે આ સંદેશનો જવાબ આપો.",

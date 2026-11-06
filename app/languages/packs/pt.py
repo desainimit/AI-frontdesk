@@ -24,6 +24,7 @@ PACK = LanguagePack(
         "language_offer": "Desculpe, agora não podemos falar {heard}. Podemos falar {offer}.",
         "word_or": "ou",
         "hello_name": "Olá, {name}!",
+        "ai_disclosure": "Só para você saber, sou a assistente de IA da clínica.",
         "access_denied": "Não foi possível confirmar o acesso. Entre em contato com a recepção.",
         "identified": "O acesso autorizado pela recepção está ativo para esta ligação.",
         "identity_required": "Após a verificação, solicite à recepção um código de acesso para esta ligação.",
@@ -129,6 +130,10 @@ PACK = LanguagePack(
     ending="\\b(?:tchau|até logo|é só isso|só isso|nada mais)\\b",
     anything_else="mais alguma",
     farewell="\\b(?:tchau|até logo|cuide-se|bom dia para você)\\b",
+    masculine={
+        "Obrigada": "Obrigado",
+        "sou a assistente": "sou o assistente",
+    },
     unfinished=frozenset(
         {"com", "de", "e", "mas", "meu", "o", "ou", "para", "porque", "que", "um", "uma"}
     ),
@@ -167,6 +172,7 @@ PACK = LanguagePack(
     script_rule="everyday spoken Portuguese, polite and warm",
     clinic_texts={
         "greeting": "Obrigado por ligar para {clinic}! Como posso ajudar hoje?",
+        "greeting_named": "Obrigada por ligar para {clinic}, aqui é {assistant}. Como posso ajudar hoje?",
         "unknown_answer": "Hmm, não tenho essa informação aqui. Posso passar sua pergunta para a equipe, para que entrem em contato.",
         "confirmation_text": "Olá {{patient_name}}, sua consulta na {{clinic_name}} com {{provider_name}} está marcada para {{starts_at}}. O número da sua consulta é {{appointment_number}}. Responda a esta mensagem se precisar alterá-la.",
         "reminder_text": "Olá {{patient_name}}, lembrete da sua consulta na {{clinic_name}} com {{provider_name}} em {{starts_at}} (consulta {{appointment_number}}). Responda a esta mensagem se precisar alterá-la.",

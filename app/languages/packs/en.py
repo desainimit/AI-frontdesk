@@ -42,6 +42,7 @@ PACK = LanguagePack(
         "language_offer": "I'm sorry, we can't speak {heard} at the moment. We can speak in {offer}.",
         "word_or": "or",
         "hello_name": "Hi {name}!",
+        "ai_disclosure": "Just so you know, I'm the clinic's AI assistant.",
         "test_mode": "This is a test chat, so nothing was changed. In a real conversation I would now ask for confirmation.",
         "stopped": "You will not get any more texts from us. Reply START to turn them back on.",
         "started": "Texts are back on. How can we help?",
@@ -446,6 +447,7 @@ PACK = LanguagePack(
     script_rule="everyday spoken English, the warm, plain English of a receptionist",
     clinic_texts={
         "greeting": "Thank you for calling {clinic}. How may I help you today?",
+        "greeting_named": "Thank you for calling {clinic}, this is {assistant}. How may I help you today?",
         "unknown_answer": "Hmm, I don't have that in front of me. I can pass your question to the team so they get back to you.",
         "confirmation_text": "Hi {{patient_name}}, you're booked at {{clinic_name}} with {{provider_name}} on {{starts_at}}. Your appointment number is {{appointment_number}}. Reply to this message if you need to change it.",
         "reminder_text": "Hi {{patient_name}}, a reminder of your appointment at {{clinic_name}} with {{provider_name}} on {{starts_at}} (appointment {{appointment_number}}). Reply to this message if you need to change it.",

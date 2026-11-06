@@ -147,3 +147,7 @@ class LanguagePack:
     latin_words: frozenset[str] = frozenset()
     # Regex alternatives: the receptionist's own goodbye ("take care").
     farewell: str = ""
+    # The receptionist's own words are written as a woman says them ("समझ रही हूँ");
+    # for a clinic whose assistant is a man, each phrase here is said as its value
+    # ("समझ रहा हूँ"). Longest phrases first is not needed: each key is whole words.
+    masculine: dict[str, str] = field(default_factory=dict[str, str])

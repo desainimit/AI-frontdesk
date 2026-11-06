@@ -71,7 +71,7 @@ def prompt_for(**receptionist: Any) -> str:
 def test_prompt_carries_tone_and_name() -> None:
     concise = prompt_for(tone="concise", persona_name="Asha")
     assert "Tone: brief." in concise
-    assert "Your name is Asha." in concise
+    assert "Your name is Asha, the AI assistant of Lotus Clinic." in concise
     friendly = prompt_for()
     assert "Tone: warm" in friendly and "Your name is" not in friendly
     # Honest when asked, never claims to be human.
@@ -136,6 +136,7 @@ async def test_voices_are_listed_with_their_samples() -> None:
         voices = await list_voices(SecretStr("el"), client=client)
         assert [voice.id for voice in voices] == ["abcdefghij0123456789"]
         assert voices[0].description == "indian, female"
+        assert voices[0].gender == "female"
         refused = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(401)))
         assert await list_voices(SecretStr("el"), client=refused) == []
         await refused.aclose()
