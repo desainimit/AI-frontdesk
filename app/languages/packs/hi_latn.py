@@ -163,7 +163,7 @@ PACK = LanguagePack(
     carry_on=frozenset({"aur", "ek", "rukiye", "ruko"}),
     done=frozenset({"bas", "dhanyavaad", "dhanyawad", "ji", "nahi", "nahin", "shukriya"}),
     ending="\\b(?:rakh(?:ta|ti|te)? (?:hoon|hu|hun|do|dijiye|rahe)|phone rakh\\w*|band kar\\w*|bas itna|aur kuch nahi)\\b",
-    anything_else="kuch aur",
+    anything_else="kuch aur|aur kuch|koi aur|aur koi",
     farewell="dhyan rakh|khayal rakh|din shubh",
     masculine={
         "samajh gayi": "samajh gaya",

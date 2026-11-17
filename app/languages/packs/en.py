@@ -216,7 +216,7 @@ PACK = LanguagePack(
         }
     ),
     ending="\\b(?:bye|bye-bye|goodbye|good bye|cut the call|cut the phone|hang up|disconnect|that'?s all|that is all|that'?s it|nothing else|nothing more|i'?m done)\\b",
-    anything_else="anything else",
+    anything_else="anything else|something else|any other",
     farewell="\\b(?:take care|good ?bye|have a (?:good|great|lovely|nice) (?:day|evening)|see you then)\\b",
     unfinished=frozenset(
         {

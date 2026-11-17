@@ -66,8 +66,13 @@ class ClinicDirectory:
 
     @property
     def for_model(self) -> dict[str, Any]:
-        """Doctors and services with their ids, so the model can book without a lookup."""
-        return {"doctors": self.providers, "services": self.services}
+        """Doctors and services with their ids, so the model can book without a lookup.
+        A clinic with several locations has them listed too: which doctor works where is
+        then still a lookup (list_providers)."""
+        listed: dict[str, Any] = {"doctors": self.providers, "services": self.services}
+        if len(self.locations) > 1:
+            listed["locations"] = self.locations
+        return listed
 
 
 def spellings(names: list[str]) -> list[str]:

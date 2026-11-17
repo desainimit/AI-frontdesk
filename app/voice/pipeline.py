@@ -43,7 +43,7 @@ BARGE_IN_CONFIDENCE = 0.5
 # Silence after the receptionist finished, before it asks whether the caller is there.
 SILENCE_SECONDS = 7.0
 # Silence after the receptionist's goodbye, before she hangs up.
-AFTER_GOODBYE_SECONDS = 4.0
+AFTER_GOODBYE_SECONDS = 3.0
 # Words that stop mid-sentence ("I'd like to check my") wait this long for the rest
 # before they are answered as they are.
 HOLD_UNFINISHED_SECONDS = 0.9

@@ -122,6 +122,7 @@ class CallReceptionist:
         self._warming: asyncio.Task[None] | None = None
         # The mood last counted, so a mood that lasts several turns is counted once.
         self._counted_mood = Mood.NEUTRAL
+        self._caller_closing = False
 
     async def reply(self, result: TranscriptionResult) -> None:
         if self.pipeline is None or not result.is_final or not result.text.strip():
@@ -132,6 +133,8 @@ class CallReceptionist:
             return
         self._unsaid = []
         self._turn_started = monotonic()
+        # Thanks, okay, bye: a goodbye in answer to this ends the call once it is heard.
+        self._caller_closing = is_closing(result.text, self.state.language)
         if self.state.end_requested or self.state.said_farewell:
             if is_closing(result.text, self.state.language):
                 # "Bye", "thank you", "you can cut it" after the goodbye: end the call.
@@ -522,8 +525,11 @@ class CallReceptionist:
             self._keep_summary()
         if handoff is not None:
             await self._hand_over(pipeline, handoff)
-        # A goodbye with a note for the team (the model kept failing) ends the call too.
-        if finished and self.state.end_requested and not self.transferred:
+        # A goodbye with a note for the team (the model kept failing) ends the call too,
+        # and so does the model's own goodbye to a caller who was closing: they have both
+        # said it, and nobody waits on the line for the other to hang up.
+        closed = self.state.said_farewell and self._caller_closing
+        if finished and (self.state.end_requested or closed) and not self.transferred:
             await self._end_call("goodbye")
 
     def _first_audio(self, items: list[tuple[Speech, bool]]) -> int | None:

@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ValidationError
 
@@ -11,6 +11,25 @@ from app.ai.llm.base import ToolCall, ToolSpec
 from app.ai.llm.schema import wire_schema
 from app.ai.session import AssistantAuthorizationError, Session
 from app.conversation.state import ConversationState
+
+# The directory lists at most this many of each; a longer list is cut, so still a lookup.
+from app.voice.keyterms import MAX_LISTED
+
+
+def listed_in_prompt(directory: dict[str, Any] | None) -> frozenset[str]:
+    """The lookups the prompt answers already: the doctors and services it lists with their
+    ids, when the lists are whole. A doctor's location is not listed, so a clinic with
+    several locations keeps list_providers."""
+    if not directory:
+        return frozenset()
+    doctors = cast(list[Any], directory.get("doctors") or [])
+    services = cast(list[Any], directory.get("services") or [])
+    tools: set[str] = set()
+    if services and len(services) < MAX_LISTED:
+        tools.add("list_services")
+    if doctors and len(doctors) < MAX_LISTED and not directory.get("locations"):
+        tools.add("list_providers")
+    return frozenset(tools)
 
 
 class ToolValidationError(RuntimeError):
@@ -35,10 +54,11 @@ class ToolRegistry:
         self.timeout_seconds = timeout_seconds
 
     def specs(self, session: Session) -> tuple[ToolSpec, ...]:
+        listed = listed_in_prompt(session.directory)
         return tuple(
             ToolSpec(tool.name, tool.description, wire_schema(tool.schema.model_json_schema()))
             for tool in self._tools.values()
-            if tool.name in session.allowed_tools
+            if tool.name in session.allowed_tools and tool.name not in listed
         )
 
     def validate(

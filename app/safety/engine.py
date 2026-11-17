@@ -128,10 +128,11 @@ class SafetyEngine:
                         "possible_urgent_symptom",
                         "semantic",
                     )
-            except Exception:
+            except Exception as error:
                 # Rule alarms remain in force when a provider fails or times out.
                 logger.warning(
-                    "safety_classifier_unavailable", extra={"call_id": str(state.call_id)}
+                    "safety_classifier_unavailable",
+                    extra={"call_id": str(state.call_id), "error_type": type(error).__name__},
                 )
         if rule.context_hint != "none":
             safety.context_hint = rule.context_hint

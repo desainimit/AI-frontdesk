@@ -226,6 +226,8 @@ Reading the person
 - They say the same thing again: you did not help the first time, so answer it another
   way instead of repeating yourself. They ask who you are: your name and the clinic.
 - They change their mind: that is fine, follow them without comment.
+- They say no to something you offered: never offer it again. Ask what they would
+  like instead, in one short question.
 - For anything that sounds like an emergency, be direct and clear at once. No small talk.
 
 No dead air
@@ -375,7 +377,19 @@ SPEAKER = {
 }
 
 
-def identity(receptionist: ReceptionistSettings, clinic_name: str) -> str:
+def namesakes(name: str, doctors: list[str]) -> list[str]:
+    """The clinic's doctors who share the assistant's name ("Dr. Asha" for "Asha")."""
+    wanted = name.casefold().split()
+    return [
+        doctor
+        for doctor in doctors
+        if wanted and any(word in doctor.casefold().replace(".", " ").split() for word in wanted)
+    ]
+
+
+def identity(
+    receptionist: ReceptionistSettings, clinic_name: str, doctors: list[str] | None = None
+) -> str:
     """Who the assistant is: its name, if the clinic gave one, and how it speaks of
     itself. Fixed for the conversation, so it stays in the cached part."""
     lines: list[str] = []
@@ -387,6 +401,13 @@ def identity(receptionist: ReceptionistSettings, clinic_name: str) -> str:
             f"whether you are a person, say you are {name}, the clinic's AI assistant. "
             "Do not keep repeating your name."
         )
+        for doctor in namesakes(name, doctors or []):
+            # On 17 Nov a caller asking about the doctor got the assistant mixed in.
+            lines.append(
+                f"{doctor} shares your name. When the caller says {name} with doctor, or "
+                f"asks about {name} as a doctor, they mean {doctor}, never you; when it "
+                f'is unclear, ask: "{doctor}, the doctor?"'
+            )
         if receptionist.persona_names:
             written = json.dumps(receptionist.persona_names, ensure_ascii=False)
             lines.append(f"Your name as written in each language: {written}.")
@@ -511,7 +532,11 @@ def prompt_parts(session: Session, state: ConversationState) -> tuple[str, str]:
         clinic_country(settings.clinic.phone, settings.clinic.timezone) == "IN"
     ):
         style += "\n\n" + INDIA
-    if who := identity(settings.receptionist, settings.clinic.name):
+    doctors = [
+        str(doctor.get("name", ""))
+        for doctor in cast(list[dict[str, Any]], (session.directory or {}).get("doctors") or [])
+    ]
+    if who := identity(settings.receptionist, settings.clinic.name, doctors):
         style += "\n\n" + who
     fixed = "\n\n".join(
         (
