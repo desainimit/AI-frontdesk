@@ -33,6 +33,10 @@ class Appointment(TenantRecord):
         CheckConstraint("ends_at > starts_at", name="positive_duration"),
         CheckConstraint("status IN ('booked', 'cancelled')", name="status_allowed"),
         CheckConstraint("version >= 1", name="positive_version"),
+        CheckConstraint(
+            "visit_type IS NULL OR visit_type IN ('new_patient', 'follow_up', 'other')",
+            name="visit_type_choice",
+        ),
         ExcludeConstraint(
             ("tenant_id", "="),
             ("provider_id", "="),
@@ -60,6 +64,10 @@ class Appointment(TenantRecord):
     version: Mapped[int] = mapped_column(Integer, default=1)
     # What patients and staff quote: shown as A-1042 (see `reference`).
     number: Mapped[int] = mapped_column(Integer)
+    # A first visit, a follow-up or something else, and why, in a few words: what the
+    # team needs before the patient arrives. Empty for bookings made without them.
+    visit_type: Mapped[str | None] = mapped_column(String(20), default=None)
+    reason: Mapped[str | None] = mapped_column(String(200), default=None)
 
 
 class AppointmentCounter(Base):

@@ -24,6 +24,8 @@ class AppointmentView(BaseModel):
     status: Literal["booked", "cancelled"]
     version: int
     number: int
+    visit_type: Literal["new_patient", "follow_up", "other"] | None = None
+    reason: str | None = None
     created_at: datetime
     updated_at: datetime
     # Display labels for lists. The patient name is present only for callers who may

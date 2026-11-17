@@ -1,5 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -45,6 +45,10 @@ class SlotRequest(SlotQuery):
     service_id: UUID | None = None
 
 
+# A first visit, a follow-up of an earlier one, or something else (a test, a vaccine).
+VisitType = Literal["new_patient", "follow_up", "other"]
+
+
 class BookAppointment(TimeCommand):
     model_config = ConfigDict(
         extra="forbid",
@@ -60,6 +64,8 @@ class BookAppointment(TimeCommand):
     patient_id: UUID
     # The appointment type. It sets how long the appointment lasts.
     service_id: UUID | None = None
+    visit_type: VisitType | None = None
+    reason: str | None = Field(default=None, max_length=200)
 
 
 class RescheduleAppointment(TimeCommand):

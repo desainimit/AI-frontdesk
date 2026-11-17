@@ -13,6 +13,7 @@ from pydantic import SecretStr
 
 from app.ai.engine import Done, LanguageGate, Say
 from app.ai.prompts import INDIA, TONES, language_rule
+from app.ai.tools import appointments as appointment_tools
 from app.ai.tools.appointments import AppointmentFlow
 from app.ai.wording import spoken
 from app.conversation.backchannel import (
@@ -433,28 +434,6 @@ def test_a_later_sentence_in_another_language_is_left_out() -> None:
     assert said == ["હું સનરાઈઝ ક્લિનિકમાંથી આશા બોલું છું."] and not gate.wrong
 
 
-def doctors_session(*names: str) -> Any:
-    directory = {"doctors": [{"name": name, "specialty": "general"} for name in names]}
-    return MagicMock(directory=directory)
-
-
-def test_the_caller_chooses_the_doctor_and_is_asked_once() -> None:
-    state = safety_state()
-    session = doctors_session("Dr. Asha", "Dr. Dhruvil")
-    asked = AppointmentFlow._ask_doctor_first(session, state)  # pyright: ignore[reportPrivateUsage]
-    assert asked is not None and asked.status == "ask_which_doctor" and len(asked.items) == 2
-    assert AppointmentFlow._ask_doctor_first(session, state) is None  # pyright: ignore[reportPrivateUsage]
-
-
-def test_a_doctor_the_caller_named_or_the_only_one_needs_no_question() -> None:
-    state = safety_state()
-    state.append_transcript_turn("caller", "ડૉક્ટર આશા સાથે appointment જોઈએ છે")
-    session = doctors_session("Dr. Asha", "Dr. Dhruvil")
-    assert AppointmentFlow._ask_doctor_first(session, state) is None  # pyright: ignore[reportPrivateUsage]
-    alone = doctors_session("Dr. Asha")
-    assert AppointmentFlow._ask_doctor_first(alone, safety_state()) is None  # pyright: ignore[reportPrivateUsage]
-
-
 @pytest.mark.parametrize("code", CODES)
 def test_after_a_booking_the_caller_is_asked_if_there_is_anything_else(code: str) -> None:
     line = spoken(code, "booked", time="x", reference="A-1")
@@ -522,9 +501,9 @@ def clinic_with_two_doctors() -> Any:
 def test_the_doctor_they_chose_stays() -> None:
     state, session = safety_state(), clinic_with_two_doctors()
     state.append_transcript_turn("caller", "Dhruvil સાથે appointment જોઈએ છે")
-    ask = AppointmentFlow._ask_doctor_first  # pyright: ignore[reportPrivateUsage]
     keep = AppointmentFlow._keep_their_doctor  # pyright: ignore[reportPrivateUsage]
-    assert ask(session, state) is None and state.chosen_doctor == str(DHRUVIL)
+    appointment_tools._note_named_doctor(list(DOCTORS), state)  # pyright: ignore[reportPrivateUsage]
+    assert state.chosen_doctor == str(DHRUVIL)
     other = keep(session, state, ASHA)
     assert other is not None and other.status == "they_chose_another_doctor"
     assert other.items[0]["doctor"] == "Dr. Dhruvil"

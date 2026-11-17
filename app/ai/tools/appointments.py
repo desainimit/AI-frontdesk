@@ -25,6 +25,7 @@ from app.appointments.commands import (
     CancelAppointment,
     RescheduleAppointment,
     SlotQuery,
+    VisitType,
 )
 from app.appointments.service import AppointmentService
 from app.calendar_sync.service import CalendarService
@@ -69,6 +70,14 @@ NAME_CHECKS = 3
 NAME_READBACKS = 3
 # Enough to choose from on a call without reading out a long list.
 LISTED_APPOINTMENTS = 5
+# Doctors looked at in one check of who is free.
+COMPARED_DOCTORS = 15
+# Doctors read out at once, and times for each: a longer list is lost on a phone line
+# and makes the call long. The others are counted, and offered if the caller asks.
+OFFERED_DOCTORS = 3
+TIMES_PER_DOCTOR = 2
+# Kinds of doctor named in one question, in a clinic with more doctors than are offered.
+LISTED_SPECIALTIES = 5
 
 
 class RegisterInput(ToolInput):
@@ -87,9 +96,18 @@ class ConfirmInput(ToolInput):
 
 
 class AvailabilityInput(ToolInput):
-    provider_id: UUID
+    provider_id: UUID | None = Field(
+        default=None, description="Leave out to see which doctors are free."
+    )
     # From list_services; sets the slot length. Leave out for the clinic's usual length.
     service_id: UUID | None = None
+    visit_type: VisitType | None = Field(
+        default=None, description="For a new booking, as the caller said it."
+    )
+    moving: bool = Field(default=False, description="New time for an existing appointment.")
+    specialty: str | None = Field(
+        default=None, max_length=60, description="The kind of doctor needed, as in their 'for'."
+    )
     starts_at: AwareDatetime
     ends_at: AwareDatetime
 
@@ -98,6 +116,10 @@ class BookInput(ToolInput):
     provider_id: UUID
     service_id: UUID | None = None
     starts_at: AwareDatetime
+    visit_type: VisitType | None = None
+    reason: str = Field(
+        default="", max_length=200, description="What the visit is for, in their few words."
+    )
 
 
 class CancelInput(ToolInput):
@@ -158,6 +180,13 @@ def _note_named_doctor(doctors: list[dict[str, Any]], state: ConversationState) 
                     state.doctor_reminded = False
                 state.chosen_doctor = str(doctor.get("id"))
                 state.doctor_settled = True
+
+
+def _fits(doctor: dict[str, Any], wanted: str) -> bool:
+    """Whether a doctor sees patients for the kind of care asked ("skin" for
+    "Dermatology, skin"), however it is cased."""
+    have, want = str(doctor.get("specialty") or "").casefold(), wanted.casefold().strip()
+    return bool(have and want) and (want in have or have in want)
 
 
 class AppointmentFlow:
@@ -310,22 +339,44 @@ class AppointmentFlow:
         self, session: Session, state: ConversationState, payload: BaseModel
     ) -> BaseModel:
         command = AvailabilityInput.model_validate(payload.model_dump())
-        asked = self._ask_doctor_first(session, state)
-        if asked is not None:
-            return asked
-        kept = self._keep_their_doctor(session, state, command.provider_id)
+        if command.visit_type is not None:
+            state.visit_type = command.visit_type
+        # The model may leave out `moving` after listing what they have booked.
+        moving = command.moving or (state.listed_own_appointments and command.visit_type is None)
+        if not moving:
+            asked = await self._ask_visit_type_first(session, state)
+            if asked is not None:
+                return asked
+        doctors = _doctors(session)
+        _note_named_doctor(doctors, state)
+        provider_id = command.provider_id
+        undecided = len(doctors) > 1 and not state.doctor_settled and state.chosen_doctor is None
+        if not moving and undecided:
+            # Several doctors and the caller has not chosen: on 30 Oct the model took the
+            # first one without a word. Who is free comes first, then the caller picks.
+            state.doctor_settled = True
+            return await self._free_doctors(session, state, command, doctors)
+        if provider_id is None:
+            chosen = state.chosen_doctor or (
+                str(doctors[0].get("id")) if len(doctors) == 1 else None
+            )
+            if chosen is None:
+                # No preference: the nearest times across the doctors.
+                return await self._free_doctors(session, state, command, doctors)
+            provider_id = UUID(chosen)
+        kept = self._keep_their_doctor(session, state, provider_id)
         if kept is not None:
             return kept
         query = SlotQuery(starts_at=command.starts_at, ends_at=command.ends_at)
         state.active_flow_state.transition(FlowStep.CHECKING_AVAILABILITY)
         slots = await self.availability.slots(
-            session.request(state), command.provider_id, query, command.service_id
+            session.request(state), provider_id, query, command.service_id
         )
         timezone = session.configuration.clinic.timezone
         items = [
             {
-                "provider_id": str(command.provider_id),
-                "doctor": _doctor_name(session, str(command.provider_id)),
+                "provider_id": str(provider_id),
+                "doctor": _doctor_name(session, str(provider_id)),
                 # Said for the model, which got the clock wrong converting it itself
                 # (6:15 pm as "पौने छह", a quarter to six).
                 "when": said(session, slot.starts_at, timezone, state.language),
@@ -337,24 +388,151 @@ class AppointmentFlow:
         state.active_flow_state.transition(FlowStep.OFFERING_SLOTS)
         return Outcome(status="available" if items else "no_availability", items=items)
 
-    @staticmethod
-    def _ask_doctor_first(session: Session, state: ConversationState) -> Outcome | None:
-        """With several doctors the caller chooses, not the model: the tool needs a doctor,
-        and on 30 Oct it took the first one without a word to the caller."""
-        doctors = _doctors(session)
-        _note_named_doctor(doctors, state)
-        if state.doctor_settled or len(doctors) < 2:
+    async def _ask_visit_type_first(
+        self, session: Session, state: ConversationState
+    ) -> Outcome | None:
+        """A new booking starts with what kind of visit it is: a first visit, a follow-up
+        or something else. It decides the service and, for a follow-up, the doctor.
+        Asked once; if it is still not known, the booking goes on without it."""
+        if state.visit_type is not None or state.visit_type_asked:
             return None
-        state.doctor_settled = True
-        if state.chosen_doctor is not None:
-            return None
+        state.visit_type_asked = True
+        last = await self._last_visit(session, state)
         return Outcome(
-            status="ask_which_doctor",
-            # Moving an appointment keeps its doctor, so there is nothing to ask.
-            next="moving_one_keeps_its_doctor_so_check_again_else_ask_which_doctor_then_check",
-            items=[
-                {"name": doctor.get("name"), "for": doctor.get("specialty")} for doctor in doctors
-            ],
+            status="ask_visit_type",
+            next="ask_if_first_visit_follow_up_or_other_then_check_again_with_visit_type",
+            items=[last] if last else [],
+        )
+
+    async def _last_visit(
+        self, session: Session, state: ConversationState
+    ) -> dict[str, Any] | None:
+        """The person's last visit, when they may hear about their own appointments."""
+        if self._must_be_known(session, state, managing=True) is not None:
+            return None
+        try:
+            rows = await self.appointments.list(
+                session.request(state),
+                1,
+                0,
+                status="booked",
+                starts_to=datetime.now(UTC),
+                newest_first=True,
+            )
+        except ApplicationError:
+            return None
+        if not rows:
+            return {"earlier_visits": False}
+        row = rows[0]
+        timezone = session.configuration.clinic.timezone
+        return {
+            "last_visit": said(session, row.starts_at, timezone, state.language),
+            "provider_id": str(row.provider_id),
+            "doctor": row.provider_name or "",
+            "service": row.service_name or "",
+        }
+
+    async def _free_doctors(
+        self,
+        session: Session,
+        state: ConversationState,
+        command: AvailabilityInput,
+        doctors: list[dict[str, Any]],
+    ) -> Outcome:
+        """Which doctors can see the person in the range asked, with their nearest times:
+        the caller chooses from those, not from a list of names. Kept short for a phone
+        line: at most three doctors with two times each, the rest only counted."""
+        pool = [doctor for doctor in doctors if doctor.get("id")]
+        if not pool:
+            return Outcome(status="doctor_needed", next="list_providers_then_check_again")
+        last = None
+        if state.visit_type == "follow_up":
+            last = ((await self._last_visit(session, state)) or {}).get("provider_id")
+        if command.specialty:
+            fitting = [
+                doctor
+                for doctor in pool
+                if _fits(doctor, command.specialty) or str(doctor["id"]) == last
+            ]
+            pool = fitting or pool
+        elif last is None and len(pool) > OFFERED_DOCTORS:
+            kinds = list(
+                dict.fromkeys(
+                    str(doctor.get("specialty") or "").strip()
+                    for doctor in pool
+                    if str(doctor.get("specialty") or "").strip()
+                )
+            )
+            if len(kinds) > 1:
+                # Many doctors who see different things: what they need comes first, so
+                # the caller hears two or three names and not the whole list.
+                return Outcome(
+                    status="ask_what_kind_of_doctor",
+                    next="ask_what_kind_of_doctor_or_use_the_reason_then_check_with_specialty",
+                    items=[{"for": kind} for kind in kinds[:LISTED_SPECIALTIES]],
+                )
+        # The doctor they saw last is always looked at.
+        pool.sort(key=lambda doctor: str(doctor["id"]) != last)
+        compared = pool[:COMPARED_DOCTORS]
+        query = SlotQuery(starts_at=command.starts_at, ends_at=command.ends_at)
+        state.active_flow_state.transition(FlowStep.CHECKING_AVAILABILITY)
+        found = await self.availability.slots_for_each(
+            session.request(state),
+            [UUID(str(doctor["id"])) for doctor in compared],
+            query,
+            command.service_id,
+        )
+        timezone = session.configuration.clinic.timezone
+        free: list[dict[str, Any]] = []
+        for doctor in compared:
+            provider_id = str(doctor["id"])
+            slots = found.get(UUID(provider_id), [])[:TIMES_PER_DOCTOR]
+            if not slots:
+                continue
+            item: dict[str, Any] = {
+                "provider_id": provider_id,
+                "doctor": doctor.get("name"),
+                "for": doctor.get("specialty") or None,
+                "free": [
+                    {
+                        "when": said(session, slot.starts_at, timezone, state.language),
+                        **slot.model_dump(mode="json"),
+                    }
+                    for slot in slots
+                ],
+            }
+            if provider_id == last:
+                item["saw_them_last"] = True
+            free.append(item)
+        # The doctor they saw last first, then whoever is free soonest.
+        free.sort(key=lambda item: (not item.get("saw_them_last"), item["free"][0]["starts_at"]))
+        offered, more = free[:OFFERED_DOCTORS], len(free) - OFFERED_DOCTORS
+        state.active_flow_state.offered_slots = sorted(
+            (
+                {"provider_id": item["provider_id"], "doctor": item["doctor"], **time}
+                for item in offered
+                for time in item["free"]
+            ),
+            key=lambda slot: str(slot["starts_at"]),
+        )
+        state.active_flow_state.transition(FlowStep.OFFERING_SLOTS)
+        items = offered + ([{"more_doctors_free": more}] if more > 0 else [])
+        if not offered:
+            return Outcome(
+                status="no_availability", next="offer_other_days_or_a_message_for_the_team"
+            )
+        if len(offered) == 1:
+            return Outcome(
+                status="available", next="offer_their_times_and_say_which_doctor", items=items
+            )
+        return Outcome(
+            status="doctors_available",
+            next=(
+                "ask_if_they_want_the_doctor_they_saw_last"
+                if offered[0].get("saw_them_last")
+                else "say_which_doctors_are_free_and_ask_which_one_they_want"
+            ),
+            items=items,
         )
 
     @staticmethod
@@ -394,6 +572,8 @@ class AppointmentFlow:
                 starts_from=now,
             )
         timezone = session.configuration.clinic.timezone
+        if which == "upcoming" and rows:
+            state.listed_own_appointments = True
         return Outcome(
             status="appointments" if rows else f"no_{which}_appointments",
             items=[
@@ -469,6 +649,13 @@ class AppointmentFlow:
         if action == "book_appointment":
             booking = BookInput.model_validate(payload.model_dump())
             provider_id = booking.provider_id
+            if booking.visit_type is not None:
+                state.visit_type = booking.visit_type
+            asked = await self._ask_visit_type_first(session, state)
+            if asked is not None:
+                return asked
+            params["visit_type"] = state.visit_type
+            params["reason"] = booking.reason.strip() or None
             # Reuse domain availability validation. A fresh slot check still occurs on commit.
             slots = await self.availability.slots(
                 request,
@@ -659,8 +846,10 @@ class AppointmentFlow:
         operation.status = "completed"
         confirmation.reset()
         state.active_flow_state.transition(FlowStep.COMPLETED)
-        # Another booking on this call starts with the choice of doctor again.
-        state.doctor_settled = state.doctor_reminded = False
+        # Another booking on this call starts with the kind of visit and the doctor again.
+        state.doctor_settled = state.doctor_reminded = state.visit_type_asked = False
+        state.listed_own_appointments = False
+        state.visit_type = None
         state.chosen_doctor = None
         state.doctor_from_turn = len(state.transcript_turns)
         ConversationStateManager.record_tool_call(state, operation.action)

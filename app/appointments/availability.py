@@ -53,26 +53,57 @@ class AvailabilityService:
     ) -> list[Slot]:
         require_permission(context, Permission.DIRECTORY_READ)
         async with self._uow.transaction(context) as tx:
-            settings = await tx.schedule.settings()
-            calendar = await tx.schedule.calendar(provider_id, settings)
-            if calendar is None:
+            found = await self._slots(context, tx, provider_id, query, service_id)
+            if found is None:
                 raise NotFoundError()
-            minutes = await appointment_minutes(tx, settings, service_id)
-            earliest, latest = booking_window(context, settings, datetime.now(UTC))
-            starts_at = max(query.starts_at, earliest)
-            ends_at = min(query.ends_at, latest) if latest else query.ends_at
-            if ends_at <= starts_at:
-                return []
-            occupied = await tx.appointments.between(provider_id, starts_at, ends_at)
-            # Booked here, or taken in the provider's own calendar.
-            busy = sorted(
-                [(row.starts_at, row.ends_at) for row in occupied]
-                + await tx.schedule.calendar_busy(provider_id, starts_at, ends_at)
-            )
-            return available_slots(
-                calendar,
-                busy,
-                starts_at=starts_at,
-                ends_at=ends_at,
-                minutes=minutes,
-            )
+            return found
+
+    async def slots_for_each(
+        self,
+        context: RequestContext,
+        provider_ids: list[UUID],
+        query: SlotQuery,
+        service_id: UUID | None = None,
+    ) -> dict[UUID, list[Slot]]:
+        """Free times for several providers at once, in one transaction: which doctors
+        can see the person in this range. A provider who is gone is left out."""
+        require_permission(context, Permission.DIRECTORY_READ)
+        found: dict[UUID, list[Slot]] = {}
+        async with self._uow.transaction(context) as tx:
+            for provider_id in provider_ids:
+                slots = await self._slots(context, tx, provider_id, query, service_id)
+                if slots is not None:
+                    found[provider_id] = slots
+        return found
+
+    @staticmethod
+    async def _slots(
+        context: RequestContext,
+        tx: Transaction,
+        provider_id: UUID,
+        query: SlotQuery,
+        service_id: UUID | None,
+    ) -> list[Slot] | None:
+        settings = await tx.schedule.settings()
+        calendar = await tx.schedule.calendar(provider_id, settings)
+        if calendar is None:
+            return None
+        minutes = await appointment_minutes(tx, settings, service_id)
+        earliest, latest = booking_window(context, settings, datetime.now(UTC))
+        starts_at = max(query.starts_at, earliest)
+        ends_at = min(query.ends_at, latest) if latest else query.ends_at
+        if ends_at <= starts_at:
+            return []
+        occupied = await tx.appointments.between(provider_id, starts_at, ends_at)
+        # Booked here, or taken in the provider's own calendar.
+        busy = sorted(
+            [(row.starts_at, row.ends_at) for row in occupied]
+            + await tx.schedule.calendar_busy(provider_id, starts_at, ends_at)
+        )
+        return available_slots(
+            calendar,
+            busy,
+            starts_at=starts_at,
+            ends_at=ends_at,
+            minutes=minutes,
+        )

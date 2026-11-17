@@ -85,6 +85,8 @@ class AppointmentService:
                         provider_id=command.provider_id,
                         patient_id=command.patient_id,
                         service_id=command.service_id,
+                        visit_type=command.visit_type,
+                        reason=(command.reason or "").strip() or None,
                         starts_at=command.starts_at,
                         ends_at=end,
                         status="booked",

@@ -112,7 +112,10 @@ async def test_free_times_come_already_said() -> None:
     flow.availability = MagicMock()
     flow.availability.slots = AsyncMock(return_value=[Slot(starts_at=start, ends_at=start)])
     asked = AvailabilityInput(
-        provider_id=uuid4(), starts_at=start, ends_at=start + timedelta(hours=1)
+        provider_id=uuid4(),
+        visit_type="new_patient",
+        starts_at=start,
+        ends_at=start + timedelta(hours=1),
     )
     item = (await flow.slots(session, state, asked)).model_dump()["items"][0]
     timezone = session.configuration.clinic.timezone

@@ -267,8 +267,9 @@ def build_tools(
         ),
         Tool(
             "check_availability",
-            "Free times for one doctor in a range of at most 31 days (timestamps with a UTC "
-            "offset). Returns up to 20.",
+            "Free times in a range of at most 31 days (timestamps with a UTC offset): for "
+            "one doctor, or without provider_id which doctors are free and their nearest "
+            "times. For a new booking, ask the visit type first.",
             AvailabilityInput,
             flow.slots,
         ),

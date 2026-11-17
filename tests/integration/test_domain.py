@@ -427,3 +427,34 @@ async def test_past_appointment_cannot_be_cancelled_or_rescheduled(
             booked.id,
             RescheduleAppointment(starts_at=domain.start, expected_version=1),
         )
+
+
+async def test_free_doctors_are_compared_and_the_visit_type_is_kept(
+    domain: DomainFixture,
+) -> None:
+    from app.appointments.availability import AvailabilityService
+    from app.appointments.commands import SlotQuery
+
+    # A second doctor who works another day.
+    other = await ProviderService(domain.uow).create(
+        domain.context, CreateProvider(location_id=domain.location_id, display_name="Other")
+    )
+    local = domain.start.astimezone(ZoneInfo("Asia/Kolkata"))
+    elsewhere = ScheduleWindow(
+        weekday=(local.weekday() + 1) % 7,
+        starts=local.time(),
+        ends=(local + timedelta(hours=2)).time(),
+    )
+    await ClinicService(domain.uow).set_schedule(
+        domain.context, other.id, WeeklySchedule(windows=[elsewhere])
+    )
+    window = SlotQuery(starts_at=domain.start, ends_at=domain.start + timedelta(hours=2))
+    free = await AvailabilityService(domain.uow).slots_for_each(
+        domain.context, [domain.provider_id, other.id], window
+    )
+    assert free[domain.provider_id] and free[other.id] == []
+    booked = await AppointmentService(domain.uow).book(
+        domain.context,
+        domain.booking().model_copy(update={"visit_type": "follow_up", "reason": "knee check"}),
+    )
+    assert booked.visit_type == "follow_up" and booked.reason == "knee check"

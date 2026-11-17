@@ -487,6 +487,12 @@ class ConversationState(BaseModel):
     chosen_doctor: str | None = None
     doctor_from_turn: int = 0
     doctor_reminded: bool = False
+    # A new booking: a first visit, a follow-up or something else, as the caller said;
+    # asked before the doctors are checked, once per booking.
+    visit_type: Literal["new_patient", "follow_up", "other"] | None = None
+    visit_type_asked: bool = False
+    # Their upcoming appointments were listed: a time check now is for moving one.
+    listed_own_appointments: bool = False
     # The receptionist said goodbye: a last "okay" or silence ends the call.
     said_farewell: bool = False
     # Replies in a row the model could not give (key refused, service down). The second

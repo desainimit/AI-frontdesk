@@ -107,6 +107,7 @@ class Clinic:
                 "check_availability",
                 {
                     "provider_id": str(self.provider_id),
+                    "visit_type": "new_patient",
                     "starts_at": day.isoformat(),
                     "ends_at": (day + timedelta(days=1)).isoformat(),
                 },
