@@ -252,8 +252,8 @@ def test_the_model_is_told_how_they_seem_in_the_part_that_changes() -> None:
     state = call("I'm really worried about my mother")
     state.mood_state.comforted_with = "Oh, I'm sorry to hear that."
     fixed, changing = turn_context(state)
-    assert '"mood": "worried"' in changing and "already_said_for_you" in changing
-    assert '"mood": "worried"' not in fixed
+    assert '"mood":"worried"' in changing and "already_said_for_you" in changing
+    assert '"mood":"worried"' not in fixed
 
 
 def test_a_calm_caller_gets_no_note_and_an_eased_one_gets_no_more_apologies() -> None:

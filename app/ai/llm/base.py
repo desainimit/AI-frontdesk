@@ -70,15 +70,35 @@ class ChatRequest:
     system: str
     turns: tuple[Turn, ...]
     tools: tuple[ToolSpec, ...] = ()
-    # What changes every turn (the time, where the conversation stands); sent after
-    # the fixed part.
+    # What changes every turn (the time, where the conversation stands); sent as
+    # notes just before the person's latest words (see `notes_at`).
     context: str = ""
     # The conversation, so a provider sends its turns to the endpoint holding its cache.
     session_id: str = ""
+    # The turn the notes go in front of: the person's latest words. None, the last
+    # UserTurn.
+    context_at: int | None = None
 
     @property
-    def instructions(self) -> str:
-        return f"{self.system}\n\n{self.context}" if self.context else self.system
+    def notes_at(self) -> int | None:
+        """Where the notes go. Before the latest words, not with the instructions, so
+        the instructions, the tools and everything said before are the same at the
+        start of every request and stay in the provider's cache: only the notes and
+        the newest words are read at full price."""
+        if not self.context:
+            return None
+        if self.context_at is not None:
+            return self.context_at
+        users = [index for index, turn in enumerate(self.turns) if isinstance(turn, UserTurn)]
+        return users[-1] if users else len(self.turns)
+
+    @property
+    def notes(self) -> str:
+        return f"{NOTES_OPEN}\n{self.context}\n{NOTES_CLOSE}"
+
+
+# The server's notes for a reply, set apart from what the person said.
+NOTES_OPEN, NOTES_CLOSE = "<server_notes>", "</server_notes>"
 
 
 @dataclass(frozen=True)

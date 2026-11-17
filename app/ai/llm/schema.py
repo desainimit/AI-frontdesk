@@ -3,7 +3,9 @@
 from typing import Any, cast
 
 # Providers accept a subset of JSON Schema. Anything else is removed from the wire
-# schema; Pydantic validates the reply against the full model afterwards.
+# schema; Pydantic validates the reply against the full model afterwards. "title" is
+# left out too: Pydantic makes one from each name ("Starts At"), which tells the model
+# nothing and is read on every turn.
 _KEPT = frozenset(
     {
         "type",
@@ -14,7 +16,6 @@ _KEPT = frozenset(
         "maximum",
         "minItems",
         "maxItems",
-        "title",
         "description",
     }
 )

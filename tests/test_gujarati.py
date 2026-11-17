@@ -335,7 +335,7 @@ def test_gujarati_prompt_keeps_tool_policy_and_script_instruction() -> None:
         state.tenant_id, state.call_id, "test", uuid4(), default_settings("Clinic"), frozenset()
     )
     prompt = system_prompt(session, state)
-    assert '"conversation_language": "gu"' in prompt
+    assert '"conversation_language":"gu"' in prompt
     assert "Gujarati script" in prompt and "Gujarati digits" in prompt
     assert "The server asks the person to confirm" in prompt
 

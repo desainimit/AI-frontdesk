@@ -112,7 +112,7 @@ async def list_voices(
                     name=name[:100],
                     description=description[:200],
                     preview_url=preview if isinstance(preview, str) else None,
-                    gender=_gender(labels),
+                    gender=_gender(cast(object, labels)),
                 )
             )
     return voices[:MAX_VOICES]

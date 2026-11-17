@@ -61,8 +61,17 @@ def _failure(status: int) -> LLMProviderError:
 
 
 def _contents(request: ChatRequest, model: str) -> list[types.Content]:
+    """The conversation, with the server's notes in front of the latest words, so all
+    that comes before them is the same on every request and stays cached."""
     contents: list[types.Content] = []
-    for turn in request.turns:
+    notes_at = request.notes_at
+    notes = types.Part(text=request.notes)
+    for index, turn in enumerate(request.turns):
+        if index == notes_at and isinstance(turn, UserTurn):
+            contents.append(types.Content(role="user", parts=[notes, types.Part(text=turn.text)]))
+            continue
+        if index == notes_at:
+            contents.append(types.Content(role="user", parts=[notes]))
         if isinstance(turn, UserTurn):
             contents.append(types.Content(role="user", parts=[types.Part(text=turn.text)]))
         elif isinstance(turn, ToolResult):
@@ -98,6 +107,8 @@ def _contents(request: ChatRequest, model: str) -> list[types.Content]:
                 for call in turn.tool_calls
             )
             contents.append(types.Content(role="model", parts=parts))
+    if notes_at is not None and notes_at >= len(request.turns):
+        contents.append(types.Content(role="user", parts=[notes]))
     return contents
 
 
@@ -158,7 +169,7 @@ class GeminiLLMProvider:
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ModelEvent]:
         config = types.GenerateContentConfig(
-            system_instruction=request.instructions,
+            system_instruction=request.system,
             max_output_tokens=self._max_output_tokens,
             thinking_config=self._thinking,
             service_tier=self._tier,

@@ -64,21 +64,32 @@ def _failure(status: int) -> LLMProviderError:
 
 
 def _system(request: ChatRequest, caching: str) -> list[dict[str, Any]]:
-    """The fixed instructions first and what changed this turn after them, so the
-    fixed part is a prefix every turn shares. A model that caches only on request is
-    asked to keep the fixed part."""
+    """The fixed instructions, a prefix every turn shares. A model that caches only
+    on request is asked to keep them."""
     fixed: dict[str, Any] = {"type": "text", "text": request.system}
     if caching == "explicit":
         fixed["cache_control"] = CACHED
-    messages: list[dict[str, Any]] = [{"role": "system", "content": [fixed]}]
-    if request.context:
-        messages.append({"role": "system", "content": request.context})
-    return messages
+    return [{"role": "system", "content": [fixed]}]
 
 
 def _messages(request: ChatRequest, model: str, caching: str) -> list[dict[str, Any]]:
     messages = _system(request, caching)
-    for turn in request.turns:
+    notes_at = request.notes_at
+    for index, turn in enumerate(request.turns):
+        if index == notes_at and isinstance(turn, UserTurn):
+            # The notes and the latest words in one message, the notes first.
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": request.notes},
+                        {"type": "text", "text": turn.text},
+                    ],
+                }
+            )
+            continue
+        if index == notes_at:
+            messages.append({"role": "user", "content": request.notes})
         if isinstance(turn, UserTurn):
             messages.append({"role": "user", "content": turn.text})
         elif isinstance(turn, ToolResult):
@@ -108,6 +119,8 @@ def _messages(request: ChatRequest, model: str, caching: str) -> list[dict[str, 
                 # record written by another model (the backup took over) is left out.
                 message["reasoning_details"] = turn.provider_state
             messages.append(message)
+    if notes_at is not None and notes_at >= len(request.turns):
+        messages.append({"role": "user", "content": request.notes})
     return messages
 
 

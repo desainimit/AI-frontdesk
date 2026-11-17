@@ -101,8 +101,14 @@ async def test_claude_is_asked_to_cache_the_fixed_instructions_and_thinks_least(
     assert fixed["content"] == [
         {"type": "text", "text": "Policy", "cache_control": {"type": "ephemeral"}}
     ]
-    # What changes every turn comes after the cached part and is not cached.
-    assert changing == {"role": "system", "content": "Where things stand"}
+    # What changes every turn comes with the latest words, after all that is cached.
+    assert changing == {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "<server_notes>\nWhere things stand\n</server_notes>"},
+            {"type": "text", "text": "Which doctors do you have?"},
+        ],
+    }
     assert body["reasoning"] == {"effort": "none"}
     assert body["session_id"] == "conversation-1"
     assert body["provider"]["zdr"] is True and body["provider"]["data_collection"] == "deny"

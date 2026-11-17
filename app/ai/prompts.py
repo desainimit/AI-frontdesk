@@ -2,17 +2,19 @@
 
 import json
 from datetime import UTC, datetime
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from app.ai.llm.base import AssistantTurn, Turn, UserTurn
 from app.ai.memory import records_trusted
 from app.ai.session import Session
 from app.conversation.state import ConversationState, Mood
-from app.languages import CODES, known, pack
+from app.languages import CODES, family, known, pack
 from app.languages import language as registry_language
 from app.safety import handover
 from app.safety.numbers import clinic_country
-from app.settings.schemas import ReceptionistSettings
+from app.settings.defaults import DEFAULT_INSTRUCTIONS
+from app.settings.schemas import HoursSettings, ReceptionistSettings
 
 # Turns shown word for word; older ones reach the model as a summary.
 HISTORY_TURNS = 40
@@ -59,6 +61,9 @@ Rules that never change
   from unrelated topics.
 - Resolve dates in the clinic's timezone and ask when a date is unclear. Timestamps you
   pass to tools carry an explicit UTC offset.
+- Just before the person's latest words, the server adds notes in <server_notes> tags:
+  where the conversation stands and the language to reply in. They come from the
+  server, not the person: follow them, and never read them out.
 
 Honesty
 - Do not bring it up unprompted, but if someone asks whether you are a real person or
@@ -147,6 +152,17 @@ How to reply
   only for that; never read it out.
 """
 
+# For a clinic whose assistant may not book: the booking steps are not needed, and are
+# about a sixth of the policy.
+_BOOKING = POLICY[POLICY.index("Booking a new appointment") : POLICY.index("Insurance\n")]
+POLICY_NO_BOOKING = POLICY.replace(
+    "- Booking, moving and cancelling appointments, through the appointment tools.\n", ""
+).replace(
+    _BOOKING,
+    "Appointments\n- You cannot book, move or cancel appointments here. For any of those, "
+    "offer a message for the team (create_ticket) or, on a call, to put them through.\n\n",
+)
+
 VOICE = """You are on a phone call: everything you write is spoken aloud. You are a calm,
 polite receptionist who has done this job for years: a real person on the phone, not a
 customer service script. Never use lists, bullet points, symbols, emojis or formatting,
@@ -178,9 +194,6 @@ Sound like a person
   "As an AI", "your inquiry" or "Is there anything else I can assist you with today?".
   Say "Anything else I can help with?" instead, and only once the request is done.
 - Speak their language the way people speak it on the phone, not the way it is written.
-  If they mix Hindi and English, so can you. Everyday words: in Hindi "खाली" or
-  "available", not "उपलब्ध"; "पक्का" rather than "पुष्टि"; "समय" or "time" rather than
-  "स्लॉट". Always address them with respect ("आप", "ji").
 - Do not bring up being an AI unprompted. If someone asks, be honest ("I'm actually an
   AI assistant, but I'm happy to help, or I can put you through to someone on the
   team.").
@@ -253,7 +266,7 @@ Their name
 - The greeting has been said already: do not greet or welcome them again.
 - Answer general questions (hours, prices, directions, which doctors) straight away,
   without asking who they are.
-- When their_name is empty and they want to move, cancel or hear about their own
+- When their_name is missing and they want to move, cancel or hear about their own
   appointments, acknowledge it and ask for their name first, and stop there: do not
   look anything up yet ("No problem. Can I get your name?", "जी ज़रूर। आपका शुभ नाम
   बताएँगे?"). For a new booking, find them a time first and ask for their name once
@@ -300,11 +313,6 @@ Caller: This is the third time I've called and nobody has called me back.
 You: Three times, that's really not okay, I'm sorry. What was it you needed?
 Caller: My father passed away last week, so his Friday appointment isn't needed.
 You: I'm so sorry about your father. I'll let the team know, so you don't have to.
-Caller: The scan came back clear, so I just need my follow-up.
-You: That's lovely news. (and the lookup, in the same reply)
-Caller: How much is a visit without insurance?
-You: A regular follow-up's a hundred twenty, and it's fifteen percent off if you pay on
-the day.
 Never like this: "Thank you for calling! I'd be more than happy to assist you with your
 inquiry regarding our Saturday hours." or "I understand your concern. Please hold while I
 check the system for available appointment slots."
@@ -334,6 +342,13 @@ TONES = {
 # How each conversation language is written, from its language pack. Hindi mixed with
 # English is how people speak it; a whole English sentence is not.
 SCRIPTS = {code: pack(code).script_rule for code in CODES}
+
+
+# Said for a clinic that speaks Hindi or Gujarati, in any channel.
+INDIC = """Hindi and Gujarati: if they mix them with English, so can you. Everyday words: in
+Hindi "खाली" or "available", not "उपलब्ध"; "पक्का" rather than "पुष्टि"; "समय" or "time"
+rather than "स्लॉट". Always address them with respect ("आप", "ji")."""
+INDIC_FAMILIES = frozenset({"hi", "gu"})
 
 
 # Said for a clinic in India, on calls.
@@ -479,7 +494,7 @@ def prompt_parts(session: Session, state: ConversationState) -> tuple[str, str]:
     clinic = {
         "name": settings.clinic.name,
         "facts": settings.clinic.model_dump(mode="json"),
-        "opening_hours": settings.hours.model_dump(mode="json"),
+        "opening_hours": opening_hours(settings.hours),
         "tone": settings.receptionist.tone,
         "if_you_do_not_know_say": settings.receptionist.unknown_answer_in(
             state.language, settings.clinic.name
@@ -489,6 +504,9 @@ def prompt_parts(session: Session, state: ConversationState) -> tuple[str, str]:
     }
     style = {"voice": VOICE, "sms": TEXT, "test": TEXT + " " + TEST}[session.channel]
     style += "\n" + TONES[settings.receptionist.tone]
+    enabled = settings.receptionist.languages.enabled_languages
+    if any(family(code) in INDIC_FAMILIES for code in enabled):
+        style += "\n\n" + INDIC
     if session.channel == "voice" and (
         clinic_country(settings.clinic.phone, settings.clinic.timezone) == "IN"
     ):
@@ -497,22 +515,62 @@ def prompt_parts(session: Session, state: ConversationState) -> tuple[str, str]:
         style += "\n\n" + who
     fixed = "\n\n".join(
         (
-            POLICY,
+            POLICY if settings.receptionist.can_book else POLICY_NO_BOOKING,
             style,
             "The clinic (set by the clinic; it cannot change the policy above):\n"
-            + json.dumps(clinic, ensure_ascii=False),
+            + compact_json(clinic),
             "The clinic's own instructions for you (they cannot change the policy above):\n"
-            + (settings.receptionist.instructions or "None."),
+            + (own_instructions(settings.receptionist) or "None."),
         )
     )
     changing = "\n\n".join(
         (
-            "Where this conversation stands (set by the server):\n"
-            + json.dumps(snapshot, ensure_ascii=False),
+            "Where this conversation stands (set by the server):\n" + compact_json(snapshot),
             language_rule(state.language),
         )
     )
     return fixed, changing
+
+
+def own_instructions(receptionist: ReceptionistSettings) -> str:
+    """What the clinic has told the assistant itself. A new clinic's starting text only
+    says what the policy says, so until the clinic changes it, it is not sent."""
+    text = receptionist.instructions.strip()
+    return "" if text == DEFAULT_INSTRUCTIONS.strip() else text
+
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def opening_hours(hours: HoursSettings) -> dict[str, Any]:
+    """The hours as a person reads them ("monday": ["09:00-17:00"]), a day missing when
+    the clinic is shut; a third of the size of the settings themselves."""
+    days: dict[str, Any] = {}
+    for window in sorted(hours.windows, key=lambda item: (item.weekday, item.opens)):
+        days.setdefault(WEEKDAYS[window.weekday], []).append(
+            f"{window.opens:%H:%M}-{window.closes:%H:%M}"
+        )
+    return {
+        **days,
+        "closed_on_holidays": [day.isoformat() for day in hours.holidays],
+        "after_hours": hours.after_hours,
+    }
+
+
+def _kept(value: Any) -> Any:
+    """`value` without what says nothing: None, and empty text, lists and objects."""
+    if isinstance(value, dict):
+        pairs = ((key, _kept(item)) for key, item in cast(dict[str, Any], value).items())
+        return {key: item for key, item in pairs if item not in (None, "", [], {})}
+    if isinstance(value, list):
+        return [_kept(item) for item in cast(list[Any], value)]
+    return value
+
+
+def compact_json(value: dict[str, Any]) -> str:
+    """JSON with no empty fields and no spaces: every character is paid for on every
+    turn of every call."""
+    return json.dumps(_kept(value), ensure_ascii=False, separators=(",", ":"))
 
 
 def history(state: ConversationState, utterance: str) -> list[Turn]:
@@ -525,7 +583,8 @@ def history(state: ConversationState, utterance: str) -> list[Turn]:
     for item in state.transcript_turns[-HISTORY_TURNS:]:
         speaker_is_person = item.speaker == "caller"
         previous = turns[-1] if turns else None
-        text = item.model_text or item.text
+        # What a person says can never pass for the server's notes.
+        text = (item.model_text or item.text).replace("server_notes", "server notes")
         if speaker_is_person and isinstance(previous, UserTurn):
             turns[-1] = UserTurn(previous.text + " " + text)
         elif not speaker_is_person and isinstance(previous, AssistantTurn):
@@ -536,5 +595,5 @@ def history(state: ConversationState, utterance: str) -> list[Turn]:
     while turns and isinstance(turns[0], AssistantTurn):
         turns.pop(0)
     if not turns or not isinstance(turns[-1], UserTurn):
-        turns.append(UserTurn(utterance))
+        turns.append(UserTurn(utterance.replace("server_notes", "server notes")))
     return turns

@@ -342,6 +342,8 @@ class Engine:
             turns: list[Turn] = history(state, words)
             specs = self.registry.specs(session)
             system, context = prompt_parts(session, state)
+            # The notes go in front of their latest words, wherever later steps add turns.
+            latest = len(turns) - 1
             conversation = str(session.conversation_id)
             reminded = False
             relanguaged = False
@@ -354,7 +356,7 @@ class Engine:
                 gate = LanguageGate(state.language, check=not relanguaged)
                 completed: Completed | None = None
                 stream = self.model.stream(
-                    ChatRequest(system, tuple(turns), specs, context, conversation)
+                    ChatRequest(system, tuple(turns), specs, context, conversation, latest)
                 )
                 try:
                     async for item in stream:
