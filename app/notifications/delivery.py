@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from sqlalchemy import or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.settings import Settings
@@ -28,6 +29,8 @@ from app.events.store import verify_worker_role
 from app.identity.mail import send_smtp
 from app.integrations.resolver import TenantIntegrationResolver
 from app.notifications.models import OutboundMessage
+from app.platform.prices import text_segments
+from app.voice.usage import PaidBy, save_usage, text_row
 
 logger = logging.getLogger(__name__)
 
@@ -123,12 +126,15 @@ class MessageDelivery:
         except (smtplib.SMTPException, OSError):
             raise TransientProviderError() from None
 
-    async def _send_sms(self, message: _Claimed) -> str | None:
-        """Hand a text to the phone service; its ID for the text, when it gives one."""
+    async def _send_sms(self, message: _Claimed) -> tuple[str | None, PaidBy]:
+        """Hand a text to the phone service: its ID for the text when it gives one, and
+        whose account sent it."""
         connection = await self._resolver.active(message.tenant_id, "telephony")
+        paid_by: PaidBy = "platform"
         if connection is not None and connection.account_identifier:
             account = connection.account_identifier
             token = connection.secret("auth_token").get_secret_value()
+            paid_by = "clinic"
         elif self._settings.platform_twilio:
             account = self._settings.twilio_account_sid
             token = self._settings.twilio_auth_token.get_secret_value()
@@ -169,8 +175,8 @@ class MessageDelivery:
         try:
             sid = str(response.json().get("sid") or "")
         except (ValueError, AttributeError):
-            return None
-        return sid[:40] if sid.startswith(("SM", "MM")) else None
+            return None, paid_by
+        return (sid[:40] if sid.startswith(("SM", "MM")) else None), paid_by
 
     async def deliver_one(self) -> bool:
         """Send one due message. False when nothing is waiting."""
@@ -179,11 +185,12 @@ class MessageDelivery:
             return taken
         failure: ProviderError | None = None
         provider_id: str | None = None
+        paid_by: PaidBy = "platform"
         try:
             if message.channel == "email":
                 await self._send_email(message)
             else:
-                provider_id = await self._send_sms(message)
+                provider_id, paid_by = await self._send_sms(message)
         except ProviderError as error:
             failure = error
         except Exception as error:
@@ -207,6 +214,27 @@ class MessageDelivery:
                 row.status, row.sent_at, row.last_error = "sent", datetime.now(UTC), None
                 # A delivery report may already have set it; it is the same text.
                 row.provider_message_id = row.provider_message_id or provider_id
+                if message.channel == "sms":
+                    # What the text costs, kept like every paid use (Twilio's own price
+                    # replaces the list price once it is known). A row that cannot be
+                    # kept never undoes "sent": that would send the text again.
+                    try:
+                        async with session.begin_nested():
+                            await save_usage(
+                                session,
+                                [
+                                    text_row(
+                                        message.tenant_id,
+                                        "out",
+                                        message.recipient,
+                                        text_segments(message.body),
+                                        row.provider_message_id,
+                                        paid_by,
+                                    )
+                                ],
+                            )
+                    except SQLAlchemyError:
+                        logger.warning("text_usage_not_recorded")
             elif retry_in is None:
                 row.status, row.last_error = "failed", failure.code
             else:

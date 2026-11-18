@@ -228,6 +228,8 @@ class Done:
     checks: Usage = field(default_factory=Usage)
     # Where the reply was served, when the provider says.
     served_by: str = ""
+    # Whose model account paid for the reply: "platform", or "clinic" for its own.
+    paid_by: str = "platform"
 
 
 Event = Say | Working | Worked | Handoff | Done
@@ -294,6 +296,7 @@ class Engine:
                 error,
                 self.meter.take() if self.meter is not None else Usage(),
                 served_by,
+                self.meter.paid_by if self.meter is not None else "platform",
             )
 
         def handoff() -> Handoff | None:

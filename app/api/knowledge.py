@@ -9,10 +9,11 @@ from app.api.tenancy import Context, Cursor, DatabaseDependency, Limit, Search
 from app.core.database.pages import Page, decode_cursor, page
 from app.core.database.unit_of_work import UnitOfWork
 from app.core.settings import Settings
-from app.knowledge.embeddings import open_embedder
+from app.knowledge.embeddings import MeteredEmbedder, open_embedder
 from app.knowledge.schemas import DocumentView, KnowledgeQuery, KnowledgeResult, VersionView
 from app.knowledge.service import KnowledgeService
 from app.knowledge.storage import build_storage
+from app.voice.usage import record_usage
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["knowledge"])
 
@@ -122,4 +123,8 @@ async def search_knowledge(
             provider,
         ).search(context, query.question, query.limit)
     finally:
+        if isinstance(provider, MeteredEmbedder):
+            await record_usage(
+                database.session_factory, context.tenant_id, provider.rows(context.tenant_id)
+            )
         await provider.close()

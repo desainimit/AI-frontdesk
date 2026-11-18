@@ -13,10 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database.rls import set_tenant_scope
 from app.events.store import verify_worker_role
-from app.knowledge.embeddings import Embedder, OwnedEmbedder
+from app.knowledge.embeddings import Embedder, MeteredEmbedder, OwnedEmbedder
 from app.knowledge.models import DocumentChunk, DocumentVersion, KnowledgeJob
 from app.knowledge.parsing import ParsedChunk, parse_document
 from app.knowledge.storage import ObjectStorage
+from app.voice.usage import record_usage
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 900
@@ -207,6 +208,11 @@ class KnowledgeWorker:
                         )
                 finally:
                     if opened is not None:
+                        if isinstance(opened, MeteredEmbedder):
+                            # Indexing a document is paid for like any search.
+                            await record_usage(
+                                self.sessions, job.tenant_id, opened.rows(job.tenant_id)
+                            )
                         await opened.close()
                 await self._save(job, chunks, vectors, embedder.model)
         except (ValueError, UnicodeError):

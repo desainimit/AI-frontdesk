@@ -2,9 +2,15 @@
 
 The AI model's tokens and cost come from every reply, the test chat included: those
 tokens are billed like any other (`test_tokens` says how many). Calls add speech
-recognition, voices and phone minutes (app/voice/usage.py); sent texts are counted here
-from the delivery log. Rupee costs are turned into dollars at the administrators' rate.
-Prices and their sources: app/platform/prices.py.
+recognition, voices and phone minutes (app/voice/usage.py); texts, number rental and
+document search are kept the same way. Twilio's own price replaces the list price of
+each call leg and text once it is read (app/platform/reconcile.py); `estimated_usd`
+says how much of the total still waits for it. Rupee costs are turned into dollars at
+the administrators' rate. Prices and their sources: app/platform/prices.py.
+
+Everything a clinic uses is counted, whoever pays. What it used on its own accounts
+(its own Twilio, speech or model connection) is priced too, but kept apart in
+`clinic_paid_usd`: the platform does not pay it, so it is not in `total_usd`.
 """
 
 from collections import defaultdict
@@ -21,32 +27,52 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.ai.models import AiTurn, CallUsage
 from app.core.errors import NotFoundError
 from app.identity.sessions import platform_scope
-from app.notifications.models import OutboundMessage
 from app.platform.models import PlatformAuditEvent, PlatformSettings
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
-from app.platform.prices import DEFAULT_RUPEES_PER_DOLLAR, dollars, text_cost, text_segments
+from app.platform.prices import DEFAULT_RUPEES_PER_DOLLAR, dollars
 from app.tenants.models import Tenant
 
 MAX_RANGE_DAYS = 366
-# A text to a number outside the US and Canada: counted, not priced.
-TEXTS_ELSEWHERE = "twilio:texts:other"
+# The parts of the bill, as Costs names them.
+PARTS = ("ai", "recognition", "voice", "phone", "texts", "numbers", "search")
+_PART_OF_KIND = {
+    "recognition": "recognition",
+    "voice": "voice",
+    "phone": "phone",
+    "text": "texts",
+    "number": "numbers",
+    "embeddings": "search",
+}
 
 
 class Costs(BaseModel):
-    """US dollars by what was paid for, and how much of each was used."""
+    """US dollars the platform pays, by what was paid for, and how much of each was used
+    (whoever paid). The clinic's own accounts are in `clinic_paid_usd` and `clinic_paid`."""
 
     ai_usd: float = 0.0
     recognition_usd: float = 0.0
     voice_usd: float = 0.0
     phone_usd: float = 0.0
     texts_usd: float = 0.0
+    numbers_usd: float = 0.0
+    search_usd: float = 0.0
     total_usd: float = 0.0
+    # Of total_usd, what is still at the list price, waiting for Twilio's own figure.
+    estimated_usd: float = 0.0
+    # What the clinic's own accounts were charged for its use, by part (keys of PARTS).
+    clinic_paid_usd: float = 0.0
+    clinic_paid: dict[str, float] = Field(default_factory=dict)
     # Minutes of caller audio sent to speech recognition (every service together).
     recognition_minutes: float = 0.0
     voice_characters: int = 0
     # Started minutes of calls, as the phone company bills them.
     call_minutes: int = 0
+    # Started minutes of transfers to staff: a second leg Twilio bills on its own.
+    transfer_minutes: int = 0
     text_segments: int = 0
+    # Days of number rental (one number for a month is about 30).
+    number_days: int = 0
+    search_tokens: int = 0
     # Price keys used but without a known price, e.g. "twilio:other".
     unpriced: list[str] = Field(default_factory=list)
 
@@ -87,6 +113,7 @@ def _between(column: Any, start: date, end: date) -> tuple[ColumnElement[bool], 
 
 def _tokens(key: Any) -> Any:
     tokens = AiTurn.input_tokens + AiTurn.output_tokens
+    cost = AiTurn.cost_usd + AiTurn.checks_cost_usd
     return select(
         key,
         func.max(AiTurn.created_at),
@@ -95,7 +122,8 @@ def _tokens(key: Any) -> Any:
         func.coalesce(func.sum(AiTurn.output_tokens), 0),
         func.coalesce(func.sum(AiTurn.cached_tokens), 0),
         func.coalesce(func.sum(tokens).filter(AiTurn.channel == "test"), 0),
-        func.coalesce(func.sum(AiTurn.cost_usd + AiTurn.checks_cost_usd), 0),
+        func.coalesce(func.sum(cost).filter(AiTurn.paid_by == "platform"), 0),
+        func.coalesce(func.sum(cost).filter(AiTurn.paid_by == "clinic"), 0),
     ).group_by(key)
 
 
@@ -117,7 +145,9 @@ async def _gather(
     turns = _tokens(turns_key).where(*_between(AiTurn.created_at, start, end))
     if tenant_id is not None:
         turns = turns.where(AiTurn.tenant_id == tenant_id)
-    for key, used_at, replies, input_, output, cached, test, cost in await session.execute(turns):
+    for key, used_at, replies, input_, output, cached, test, cost, own in await session.execute(
+        turns
+    ):
         totals = found[key]
         totals.replies, totals.input_tokens, totals.output_tokens = (
             replies,
@@ -126,6 +156,8 @@ async def _gather(
         )
         totals.cached_tokens, totals.test_tokens = int(cached), int(test)
         totals.cost_usd = totals.costs.ai_usd = round(float(cost), 4)
+        if float(own):
+            totals.costs.clinic_paid["ai"] = float(own)
         last[key] = used_at
 
     usage_key = cast(CallUsage.created_at, Date) if by_day else CallUsage.tenant_id
@@ -135,64 +167,77 @@ async def _gather(
             CallUsage.kind,
             CallUsage.service,
             CallUsage.currency,
+            CallUsage.paid_by,
+            CallUsage.source,
             func.sum(CallUsage.units),
             func.coalesce(func.sum(CallUsage.cost), 0),
             func.count().filter(CallUsage.cost.is_(None)),
         )
         .where(*_between(CallUsage.created_at, start, end))
-        .group_by(usage_key, CallUsage.kind, CallUsage.service, CallUsage.currency)
+        .group_by(
+            usage_key,
+            CallUsage.kind,
+            CallUsage.service,
+            CallUsage.currency,
+            CallUsage.paid_by,
+            CallUsage.source,
+        )
     )
     if tenant_id is not None:
         calls = calls.where(CallUsage.tenant_id == tenant_id)
-    for key, kind, service, currency, units, cost, unpriced in await session.execute(calls):
+    for (
+        key,
+        kind,
+        service,
+        currency,
+        paid_by,
+        source,
+        units,
+        cost,
+        unpriced,
+    ) in await session.execute(calls):
         costs = found[key].costs
-        amount = dollars(float(cost), currency, rupees)
+        part = _PART_OF_KIND.get(kind)
+        if part is None:
+            continue
+        amount = dollars(float(cost), currency, rupees) if currency in ("USD", "INR") else 0.0
+        if currency not in ("USD", "INR") and float(cost):
+            # Priced in a currency there is no rate for: counted, shown as unpriced.
+            unpriced = 1
+        if paid_by == "clinic":
+            costs.clinic_paid[part] = costs.clinic_paid.get(part, 0.0) + amount
+        else:
+            setattr(costs, f"{part}_usd", getattr(costs, f"{part}_usd") + amount)
+            if source == "estimate":
+                costs.estimated_usd += amount
         if kind == "recognition":
-            costs.recognition_usd += amount
             costs.recognition_minutes += float(units) / 60
         elif kind == "voice":
-            costs.voice_usd += amount
             costs.voice_characters += int(units)
-        else:
-            costs.phone_usd += amount
+        elif kind == "phone":
             # Each call has a line and a stream; the line's minutes are the call's.
-            if service != "twilio:stream":
+            if service == "twilio:transfer":
+                costs.transfer_minutes += int(units)
+            elif service != "twilio:stream":
                 costs.call_minutes += int(units)
+        elif kind == "text":
+            costs.text_segments += int(units)
+        elif kind == "number":
+            costs.number_days += int(units)
+        else:
+            costs.search_tokens += int(units)
         if unpriced and service not in costs.unpriced:
             costs.unpriced.append(service)
 
-    texts_key = cast(OutboundMessage.sent_at, Date) if by_day else OutboundMessage.tenant_id
-    sent = select(texts_key, OutboundMessage.recipient, OutboundMessage.body).where(
-        OutboundMessage.channel == "sms",
-        OutboundMessage.status == "sent",
-        *_between(OutboundMessage.sent_at, start, end),
-    )
-    if tenant_id is not None:
-        sent = sent.where(OutboundMessage.tenant_id == tenant_id)
-    for key, recipient, body in await session.execute(sent):
-        costs = found[key].costs
-        segments = text_segments(body)
-        costs.text_segments += segments
-        cost = text_cost(recipient, segments)
-        if cost is None:
-            if TEXTS_ELSEWHERE not in costs.unpriced:
-                costs.unpriced.append(TEXTS_ELSEWHERE)
-        else:
-            costs.texts_usd += cost
-
     for totals in found.values():
         costs = totals.costs
-        for field in ("recognition_usd", "voice_usd", "phone_usd", "texts_usd"):
-            setattr(costs, field, round(getattr(costs, field), 4))
+        for part in PARTS[1:]:
+            setattr(costs, f"{part}_usd", round(getattr(costs, f"{part}_usd"), 4))
         costs.recognition_minutes = round(costs.recognition_minutes, 1)
-        costs.total_usd = round(
-            costs.ai_usd
-            + costs.recognition_usd
-            + costs.voice_usd
-            + costs.phone_usd
-            + costs.texts_usd,
-            4,
-        )
+        costs.total_usd = round(sum(getattr(costs, f"{part}_usd") for part in PARTS), 4)
+        costs.estimated_usd = round(costs.estimated_usd, 4)
+        costs.clinic_paid = {part: round(value, 4) for part, value in costs.clinic_paid.items()}
+        costs.clinic_paid_usd = round(sum(costs.clinic_paid.values()), 4)
     return found, last
 
 

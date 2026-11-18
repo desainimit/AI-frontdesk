@@ -190,6 +190,27 @@ async def provision_worker(settings: Settings) -> None:
                 f"CREATE POLICY workflow_intent_claim ON workflow_intents TO {quoted} "
                 "USING (true) WITH CHECK (true)"
             )
+            # What texts, number rental and document indexing cost, and Twilio's own
+            # price read back for each use (app/platform/reconcile.py). Numbers only.
+            await connection.exec_driver_sql(f"REVOKE ALL ON call_usage FROM {quoted}")
+            await connection.exec_driver_sql(
+                f"GRANT SELECT, INSERT, UPDATE ON call_usage TO {quoted}"
+            )
+            await connection.exec_driver_sql("DROP POLICY IF EXISTS usage_ledger ON call_usage")
+            await connection.exec_driver_sql(
+                f"CREATE POLICY usage_ledger ON call_usage TO {quoted} "
+                "USING (true) WITH CHECK (true)"
+            )
+            # Which numbers each clinic rents, and on whose account; nothing else of them.
+            await connection.exec_driver_sql(f"REVOKE ALL ON phone_numbers FROM {quoted}")
+            await connection.exec_driver_sql(
+                "GRANT SELECT (id, tenant_id, number, is_active, integration_id, created_at) "
+                f"ON phone_numbers TO {quoted}"
+            )
+            await connection.exec_driver_sql("DROP POLICY IF EXISTS number_rental ON phone_numbers")
+            await connection.exec_driver_sql(
+                f"CREATE POLICY number_rental ON phone_numbers FOR SELECT TO {quoted} USING (true)"
+            )
     finally:
         await engine.dispose()
     database = Database(settings.model_copy(update={"database_url": settings.worker_database_url}))

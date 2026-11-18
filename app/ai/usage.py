@@ -45,6 +45,7 @@ async def record_turn(
                     cost_usd=round(done.usage.cost_usd, 6),
                     checks_cost_usd=round(done.checks.cost_usd, 6),
                     served_by=done.served_by[:60],
+                    paid_by=done.paid_by,
                 )
             )
     except Exception:

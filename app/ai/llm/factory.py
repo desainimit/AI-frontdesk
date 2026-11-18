@@ -106,7 +106,7 @@ def open_models(
         logger.warning("model_choice_outdated", extra={"field": error.field, "account": account})
         jobs = model_jobs(provider, {})
     chosen: Effort | None = config.get("thinking_level", "low")
-    meter = UsageMeter()
+    meter = UsageMeter("platform" if account == "platform" else "clinic")
 
     def build(job: Job) -> LLMProvider:
         model = jobs.for_job(job)

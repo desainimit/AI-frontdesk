@@ -16,9 +16,11 @@ from app.platform.prices import (
     voice_key,
 )
 from app.voice.usage import (
+    PhoneUse,
     metered_recognition,
     metered_voice,
     start_metering,
+    text_row,
     usage_rows,
 )
 from tests.fake_stt import MockSTTProvider
@@ -78,15 +80,42 @@ async def test_the_meter_counts_what_each_service_hears_and_speaks() -> None:
     assert meter.heard == {"deepgram:nova-3:multi": pytest.approx(1.5)}
     assert meter.spoken == {"elevenlabs:flash": 11}
 
-    rows = {row.service: row for row in usage_rows(uuid4(), uuid4(), meter, "+14155550100", 90)}
+    meter.voice_paid_by = "clinic"
+    sid, stream = "CA" + "1" * 32, "MZ" + "2" * 32
+    # The call ran 90 seconds; this stream of it 50 (the first part was another stream).
+    phone = PhoneUse("+14155550100", sid, 90, stream, 50, "platform")
+    rows = {row.service: row for row in usage_rows(uuid4(), uuid4(), meter, phone)}
     assert set(rows) == {
         "deepgram:nova-3:multi",
         "elevenlabs:flash",
         "twilio:local",
         "twilio:stream",
     }
-    assert rows["twilio:local"].units == 2 and rows["twilio:local"].kind == "phone"
-    assert rows["elevenlabs:flash"].currency == "USD"
+    line = rows["twilio:local"]
+    assert line.units == 2 and line.kind == "phone" and line.ref == sid
+    # Priced from the list until Twilio says what it charged.
+    assert line.source == "estimate" and line.check_after is not None
+    assert rows["twilio:stream"].units == 1 and rows["twilio:stream"].ref == stream
+    assert rows["twilio:stream"].source == "measured"
+    # The clinic's own voice account is counted and priced, and marked as its own.
+    assert rows["elevenlabs:flash"].paid_by == "clinic"
+    assert rows["elevenlabs:flash"].cost == pytest.approx(11 * 0.04 / 1000)
+    assert rows["deepgram:nova-3:multi"].paid_by == "platform"
+
+
+def test_texts_both_ways_wait_for_twilio_price() -> None:
+    tenant = uuid4()
+    sent = text_row(tenant, "out", "+14155550100", 2, "SM" + "3" * 32, "clinic")
+    assert (sent.kind, sent.service, sent.units, sent.paid_by) == (
+        "text",
+        "twilio:sms:out",
+        2,
+        "clinic",
+    )
+    assert sent.cost == pytest.approx(2 * 0.0125) and sent.check_after is not None
+    received = text_row(tenant, "in", "+919812345678", 1, "SM" + "4" * 32, "platform")
+    # Outside the US and Canada only Twilio knows the price; until then it is unpriced.
+    assert received.service == "twilio:sms:in:other" and received.cost is None
 
 
 async def test_a_call_counts_only_its_own_speech() -> None:

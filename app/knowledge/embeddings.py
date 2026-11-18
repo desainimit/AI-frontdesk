@@ -104,6 +104,8 @@ class OpenRouterEmbedder:
             raise ValueError("Embedding credentials are not configured")
         self._key = api_key
         self._http = http_client or httpx.AsyncClient(timeout=10.0)
+        # Input tokens of the last request, as OpenRouter reports them.
+        self.last_tokens: int | None = None
 
     async def embed(
         self, texts: list[str], *, kind: EmbeddingKind = "document"
@@ -122,7 +124,11 @@ class OpenRouterEmbedder:
         if response.status_code != 200:
             # The body may quote the input; only a static message leaves this function.
             raise ValueError("Embedding provider rejected the request")
-        rows = cast(list[dict[str, Any]], cast(dict[str, Any], response.json()).get("data") or [])
+        payload = cast(dict[str, Any], response.json())
+        usage = cast(dict[str, Any], payload.get("usage") or {})
+        tokens = usage.get("prompt_tokens")
+        self.last_tokens = tokens if isinstance(tokens, int) and tokens >= 0 else None
+        rows = cast(list[dict[str, Any]], payload.get("data") or [])
         ordered = sorted(rows, key=lambda row: int(row.get("index", 0)))
         vectors = [cast(list[float], row.get("embedding") or []) for row in ordered]
         if len(vectors) != len(texts) or any(
@@ -133,6 +139,73 @@ class OpenRouterEmbedder:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+
+class MeteredEmbedder:
+    """An embedder that counts the tokens it sends, priced as document search.
+
+    On a call they go to the call's meter and are kept with the call; elsewhere they wait
+    in `rows()` for whoever opened the embedder. A provider that does not report its
+    tokens (Gemini) is counted at a quarter of the characters sent, as an estimate.
+    """
+
+    def __init__(self, embedder: OwnedEmbedder, provider: str, paid_by: str) -> None:
+        self._embedder, self._provider, self.paid_by = embedder, provider, paid_by
+        self.model = embedder.model
+        self.tokens = 0.0
+        self.estimated = False
+
+    @property
+    def key(self) -> str:
+        return f"{self._provider}:{self.model}"
+
+    async def embed(
+        self, texts: list[str], *, kind: EmbeddingKind = "document"
+    ) -> list[list[float]]:
+        vectors = await self._embedder.embed(texts, kind=kind)
+        reported = getattr(self._embedder, "last_tokens", None)
+        if isinstance(reported, int):
+            tokens, estimated = float(reported), False
+        else:
+            sent = sum(len(text) for text in texts)
+            if isinstance(self._embedder, GeminiEmbedder):
+                sent += len(_PREFIX[kind]) * len(texts)
+            tokens, estimated = sent / 4, True
+        from app.voice.usage import current_meter
+
+        meter = current_meter()
+        if meter is not None:
+            meter.searched[self.key] += tokens
+            meter.search_paid_by = "clinic" if self.paid_by == "clinic" else "platform"
+            if estimated:
+                meter.searched_estimated.add(self.key)
+        else:
+            self.tokens += tokens
+            self.estimated = self.estimated or estimated
+        return vectors
+
+    def rows(self, tenant_id: UUID) -> list[Any]:
+        """What was searched outside a call, as usage rows (none on a call)."""
+        if self.tokens <= 0:
+            return []
+        from app.voice.usage import usage_row
+
+        rows = [
+            usage_row(
+                tenant_id,
+                None,
+                "embeddings",
+                self.key,
+                round(self.tokens, 2),
+                paid_by=self.paid_by,
+                source="estimate" if self.estimated else "measured",
+            )
+        ]
+        self.tokens, self.estimated = 0.0, False
+        return rows
+
+    async def close(self) -> None:
+        await self._embedder.close()
 
 
 def build_embedder(provider: str, api_key: SecretStr) -> OwnedEmbedder:
@@ -162,7 +235,12 @@ async def open_embedder(
 
     connection = await resolver.active(tenant_id, "embeddings") if resolver else None
     if connection is not None:
-        return build_embedder(connection.provider, connection.secret("api_key"))
+        return MeteredEmbedder(
+            build_embedder(connection.provider, connection.secret("api_key")),
+            connection.provider,
+            "clinic",
+        )
     if settings.platform_llm_key.get_secret_value():
-        return platform_embedder(settings)
+        provider = "openrouter" if settings.llm_provider == "openrouter" else "gemini"
+        return MeteredEmbedder(platform_embedder(settings), provider, "platform")
     raise IntegrationUnavailableError()

@@ -31,7 +31,7 @@ from app.conversation.state import ConversationState, SafetyDecision
 from app.core.database.unit_of_work import UnitOfWork, enter_tenant_scope
 from app.core.settings import Settings
 from app.integrations.resolver import TenantIntegrationResolver
-from app.knowledge.embeddings import open_embedder
+from app.knowledge.embeddings import MeteredEmbedder, open_embedder
 from app.knowledge.schemas import KnowledgeQuery
 from app.knowledge.service import KnowledgeService
 from app.knowledge.storage import build_storage
@@ -40,6 +40,7 @@ from app.providers.models import Provider
 from app.safety import handover
 from app.safety.handover_messages import handover_message
 from app.tickets.service import open_ticket
+from app.voice.usage import record_usage
 
 
 class TicketInput(ToolInput):
@@ -148,6 +149,9 @@ def build_tools(
             service = KnowledgeService(UnitOfWork(sessions), build_storage(settings), embedder)
             return await service.search(session.request(state), query.question, query.limit)
         finally:
+            # On a call the search is kept with the call; in a text, here.
+            if isinstance(embedder, MeteredEmbedder):
+                await record_usage(sessions, session.tenant_id, embedder.rows(session.tenant_id))
             await embedder.close()
 
     async def ticket(session: Session, state: ConversationState, payload: BaseModel) -> BaseModel:

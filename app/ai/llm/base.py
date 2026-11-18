@@ -123,8 +123,10 @@ class UsageMeter:
     """What one conversation's quick checks (safety, yes/no, summary) used, taken with
     the reply they ran beside."""
 
-    def __init__(self) -> None:
+    def __init__(self, paid_by: str = "platform") -> None:
         self._usage = Usage()
+        # Whose model account these requests go to: "platform", or "clinic" for its own.
+        self.paid_by = paid_by
 
     def add(self, usage: Usage) -> None:
         self._usage = self._usage + usage

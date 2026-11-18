@@ -9,8 +9,10 @@ Each price is in the currency the provider bills in. Sarvam bills in rupees; tho
 amounts are kept in rupees and turned into dollars only for display, at the rate the
 platform administrators set (platform_settings.rupees_per_dollar).
 
-A use with no price here is counted but left unpriced, never guessed: a Twilio number
-outside the US and Canada, or a model added later. The screens say so.
+A use with no price here is counted but left unpriced, never guessed: a model added
+later, or a Twilio use outside the US and Canada until Twilio's own price for it is
+read. Twilio call legs, texts and number rental are list-priced only until then:
+app/platform/reconcile.py reads what Twilio actually charged and replaces the estimate.
 
 Sources:
   deepgram.com/pricing              streaming per minute, billed per second
@@ -19,6 +21,8 @@ Sources:
   prices.azure.com (S1, eastus)     speech per hour, neural voices per 1M characters
   twilio.com/en-us/voice/pricing/us per minute, each started minute billed whole
   twilio.com/en-us/sms/pricing/us   per segment, plus a carrier fee per segment
+  ai.google.dev/pricing             Gemini Embedding 2, per 1M input tokens (2026-11-18)
+  openrouter.ai                     text-embedding-3-small, per 1M input tokens
 """
 
 import math
@@ -83,8 +87,28 @@ TOLL_FREE_PREFIXES = ("+1800", "+1833", "+1844", "+1855", "+1866", "+1877", "+18
 # the recipient's carrier ($0.0035 to $0.0050); $0.0042 is Twilio's "all other carriers".
 TEXT_SEGMENT = 0.0083 + 0.0042
 
-Kind = Literal["recognition", "voice", "phone"]
-_TABLES: dict[str, dict[str, Rate]] = {"recognition": RECOGNITION, "voice": VOICES, "phone": PHONE}
+# Twilio's monthly number rental, used only when its pricing service cannot be reached.
+NUMBER_MONTHLY: dict[str, Rate] = {
+    "twilio:number:US:local": Rate(1.15, 1),
+    "twilio:number:US:toll free": Rate(2.15, 1),
+    "twilio:number:CA:local": Rate(1.15, 1),
+    "twilio:number:CA:toll free": Rate(2.15, 1),
+}
+
+# Document search, per input token. Gemini does not report the tokens of an embedding;
+# they are counted as a quarter of the characters sent (estimate).
+EMBEDDINGS: dict[str, Rate] = {
+    "gemini:gemini-embedding-2": Rate(0.20, 1_000_000),
+    "openrouter:openai/text-embedding-3-small": Rate(0.02, 1_000_000),
+}
+
+Kind = Literal["recognition", "voice", "phone", "text", "number", "embeddings"]
+_TABLES: dict[str, dict[str, Rate]] = {
+    "recognition": RECOGNITION,
+    "voice": VOICES,
+    "phone": PHONE,
+    "embeddings": EMBEDDINGS,
+}
 
 
 def recognition_key(vendor: str, model: str = "", language: str = "") -> str:
@@ -110,21 +134,26 @@ def price(kind: str, key: str, units: float, on: date) -> tuple[float, Currency]
     return None if rate is None else (rate.cost(units, on), rate.currency)
 
 
-def phone_lines(number: str, seconds: float) -> list[tuple[str, int]]:
-    """What Twilio bills for one call to `number`: (price key, started minutes).
+def started_minutes(seconds: float) -> int:
+    """Twilio bills a call leg and a stream by each started minute."""
+    return math.ceil(max(seconds, 0) / 60)
 
-    "twilio:other" is a line outside the US and Canada, counted but not priced.
-    """
-    minutes = math.ceil(max(seconds, 0) / 60)
+
+def line_key(number: str) -> str:
+    """The price key of a call to `number`; "twilio:other" outside the US and Canada,
+    priced once Twilio says what it charged."""
+    if not number.startswith("+1"):
+        return "twilio:other"
+    return "twilio:toll_free" if number.startswith(TOLL_FREE_PREFIXES) else "twilio:local"
+
+
+def phone_lines(number: str, seconds: float) -> list[tuple[str, int]]:
+    """What Twilio bills for one call to `number`: (price key, started minutes), for the
+    line and for the audio stream that ran as long."""
+    minutes = started_minutes(seconds)
     if minutes == 0:
         return []
-    if not number.startswith("+1"):
-        line = "twilio:other"
-    elif number.startswith(TOLL_FREE_PREFIXES):
-        line = "twilio:toll_free"
-    else:
-        line = "twilio:local"
-    return [(line, minutes), ("twilio:stream", minutes)]
+    return [(line_key(number), minutes), ("twilio:stream", minutes)]
 
 
 def text_segments(body: str) -> int:
@@ -134,9 +163,47 @@ def text_segments(body: str) -> int:
     return 1 if len(body) <= single else math.ceil(len(body) / part)
 
 
-def text_cost(recipient: str, segments: int) -> float | None:
-    """Twilio prices a text by where it goes; only US and Canadian numbers are known."""
-    return segments * TEXT_SEGMENT if recipient.startswith("+1") else None
+def text_cost(number: str, segments: int) -> float | None:
+    """Twilio's list price for a text: by the recipient's country when sent, by the
+    clinic number's when received. Only US and Canadian numbers are known here."""
+    return segments * TEXT_SEGMENT if number.startswith("+1") else None
+
+
+def text_key(direction: Literal["in", "out"], number: str) -> str:
+    known = number.startswith("+1")
+    return f"twilio:sms:{direction}" + ("" if known else ":other")
+
+
+# Country of a number, for Twilio's pricing service; only where clinics are served.
+_COUNTRIES = (
+    ("+1", "US"),
+    ("+91", "IN"),
+    ("+44", "GB"),
+    ("+61", "AU"),
+    ("+971", "AE"),
+    ("+65", "SG"),
+    ("+49", "DE"),
+    ("+33", "FR"),
+    ("+34", "ES"),
+    ("+351", "PT"),
+)
+
+
+def number_country(number: str) -> str | None:
+    for prefix, country in sorted(_COUNTRIES, key=lambda item: -len(item[0])):
+        if number.startswith(prefix):
+            return country
+    return None
+
+
+def number_type(number: str) -> str:
+    """Twilio's name for the kind of number: "toll free" or "local"."""
+    toll_free = number.startswith(TOLL_FREE_PREFIXES) or number.startswith("+911800")
+    return "toll free" if toll_free else "local"
+
+
+def embedding_key(provider: str, model: str) -> str:
+    return f"{provider}:{model}"
 
 
 def dollars(amount: float, currency: Currency, rupees_per_dollar: float) -> float:

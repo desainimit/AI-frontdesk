@@ -68,6 +68,7 @@ from app.languages import language as registry_language
 from app.messaging.recovery import answer_soon
 from app.messaging.service import InboundTexts
 from app.notifications.delivery import record_delivery
+from app.platform.prices import text_segments
 from app.postcall.schemas import PostCallInput
 from app.safety.classifier import LLMSafetyClassifier
 from app.safety.engine import SafetyEngine
@@ -102,7 +103,13 @@ from app.voice.twilio import (
     stream_token_valid,
     twiml,
 )
-from app.voice.usage import record_call_usage, start_metering
+from app.voice.usage import (
+    record_call_usage,
+    record_line,
+    record_usage,
+    start_metering,
+    text_row,
+)
 
 router = APIRouter(tags=["telephony"])
 logger = logging.getLogger(__name__)
@@ -352,7 +359,7 @@ async def incoming_text(request: Request, database: DatabaseDependency) -> Respo
     written afterwards and sent like any other message."""
     params = await read_form(request)
     service = CallService(database.session_factory)
-    await authenticate_for_number(request, service, params, text=True)
+    credentials = await authenticate_for_number(request, service, params, text=True)
     to, sender = params.get("To", ""), params.get("From", "")
     if not re.fullmatch(E164, to) or not re.fullmatch(E164, sender):
         raise HTTPException(400, "Invalid number")
@@ -361,6 +368,22 @@ async def incoming_text(request: Request, database: DatabaseDependency) -> Respo
         raise HTTPException(404, "Unknown number")
     received = await InboundTexts(database.session_factory).receive(
         tenant_id, to, sender, params.get("Body", ""), params["MessageSid"]
+    )
+    # Twilio bills a text received too, by segment; a repeat delivery is kept once.
+    segments = params.get("NumSegments", "")
+    await record_usage(
+        database.session_factory,
+        tenant_id,
+        [
+            text_row(
+                tenant_id,
+                "in",
+                to,
+                int(segments) if segments.isdigit() else text_segments(params.get("Body", "")),
+                params["MessageSid"],
+                "clinic" if credentials.integration_id else "platform",
+            )
+        ],
     )
     assistant = getattr(request.app.state, "assistant", None)
     if received.answer and isinstance(assistant, AssistantRuntime):
@@ -534,6 +557,18 @@ async def call_status(request: Request, database: DatabaseDependency) -> Respons
         "canceled",
     }:
         raise HTTPException(400, "Invalid call status")
+    if status == "completed" and params.get("CallDuration", "").isdigit():
+        # Twilio's own length of the call: what its line is billed by.
+        tenant_id = await service.tenant_for_number(params.get("To", ""))
+        if tenant_id is not None:
+            await record_line(
+                service.sessions,
+                tenant_id,
+                params.get("To", ""),
+                params["CallSid"],
+                float(params["CallDuration"]),
+                "clinic" if credentials.integration_id else "platform",
+            )
     if status in {"completed", "busy", "failed", "no-answer", "canceled"}:
         try:
             await service.provider_status(
@@ -561,6 +596,8 @@ class CallProviders:
     # The call model, the quick checks and the backup, on one model account.
     models: ModelSet
     multilingual: bool
+    # The voice is on the clinic's own account.
+    own_voice: bool = False
 
     def speech_to_text(
         self,
@@ -628,7 +665,11 @@ async def resolve_call_providers(
     if models is None:
         raise IntegrationUnavailableError()
     return CallProviders(
-        stt_connection, tts, models, follows_caller_language(settings, stt_connection)
+        stt_connection,
+        tts,
+        models,
+        follows_caller_language(settings, stt_connection),
+        own_voice=tts_connection is not None,
     )
 
 
@@ -730,6 +771,7 @@ async def run_media(
     status, reason = "disconnected", "socket_disconnected"
     # Counts what this call sends to speech services; the tasks it starts share it.
     meter = start_metering()
+    stream_sid = ""
     try:
         async with asyncio.timeout(10):
             connected = parse_message(await socket.receive_text())
@@ -777,6 +819,9 @@ async def run_media(
             socket.app, settings, tenant_id, configuration.receptionist.languages, country
         )
         models, multilingual = providers.models, providers.multilingual
+        # Whose accounts this call's speech is billed to, kept with what it uses.
+        meter.recognition_paid_by = "clinic" if providers.stt_connection else "platform"
+        meter.voice_paid_by = "clinic" if providers.own_voice else "platform"
         owned, llm = models.owned, models.reply
         tts = providers.tts
         conv_store = socket.app.state.conversation_store or build_conversation_store(
@@ -1043,7 +1088,14 @@ async def run_media(
                 logger.error("call_cleanup_failed", extra={"call_id": str(call_id)})
             with suppress(TimeoutError):
                 async with asyncio.timeout(5):
-                    await record_call_usage(service.sessions, tenant_id, call_id, meter)
+                    await record_call_usage(
+                        service.sessions,
+                        tenant_id,
+                        call_id,
+                        meter,
+                        stream_sid=stream_sid or None,
+                        phone_paid_by="clinic" if account.integration_id else "platform",
+                    )
             if (
                 status != "failed"
                 and receptionist is not None
