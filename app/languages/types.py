@@ -80,6 +80,9 @@ class LanguagePack:
     messages: dict[str, str]
     # What a receptionist says while looking something up.
     fillers: tuple[str, ...]
+    # Said now and then while a lookup goes on and on, so the line is never dead: short,
+    # soft, and with no verb that marks who is speaking.
+    holding: tuple[str, ...]
     # Said the moment the caller stops talking, and after a question from the caller.
     acks: tuple[str, ...]
     question_acks: tuple[str, ...]
@@ -145,6 +148,9 @@ class LanguagePack:
     # Everyday words of a language usually written in another script, as they come out
     # in Latin letters ("mujhe", "chahiye"), for telling it apart from English.
     latin_words: frozenset[str] = frozenset()
+    # Regex alternatives: words that say an appointment is for someone else ("my
+    # mother", "मेरी माँ"), checked with English ones (app/conversation/for_whom.py).
+    someone_else: str = ""
     # Regex alternatives: the receptionist's own goodbye ("take care").
     farewell: str = ""
     # The receptionist's own words are written as a woman says them ("समझ रही हूँ");

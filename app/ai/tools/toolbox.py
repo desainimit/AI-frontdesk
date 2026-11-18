@@ -260,8 +260,9 @@ def build_tools(
         Tool(
             "register_patient",
             "Add the person as a new patient under the number they are using, so the clinic "
-            "knows them next time. Once they have told you their name, when person_is_known "
-            "is false.",
+            "knows them next time. Once they have told you their own name, when "
+            "person_is_known is false. Never the name of someone they book for: that is "
+            "book_appointment's patient_name.",
             RegisterInput,
             flow.register,
         ),
@@ -275,15 +276,17 @@ def build_tools(
         ),
         Tool(
             "list_my_appointments",
-            "The person's own appointments: upcoming ones (to tell them, or to pick one to "
-            "move or cancel) or past visits (when they ask about an earlier visit).",
+            "The person's own appointments and those they booked for family (marked with "
+            "for: whose it is): upcoming ones (to tell them, or to pick one to move or cancel) "
+            "or past visits (when they ask about an earlier visit).",
             AppointmentsInput,
             flow.list_appointments,
         ),
         Tool(
             "book_appointment",
-            "Propose a booking at a time check_availability returned. The server asks the "
-            "person to confirm.",
+            "Propose a booking at a time check_availability returned, with patient_name when "
+            "it is for someone else, and still_to_book when they asked for several people. "
+            "The server asks the person to confirm.",
             BookInput,
             propose("book_appointment"),
         ),

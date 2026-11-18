@@ -43,7 +43,12 @@ class ContactIdentity:
             matches = (
                 await database.scalars(
                     select(Patient.id)
-                    .where(Patient.tenant_id == session.tenant_id, Patient.phone == session.contact)
+                    .where(
+                        Patient.tenant_id == session.tenant_id,
+                        Patient.phone == session.contact,
+                        # A child or parent booked under this number is not the caller.
+                        Patient.contact_patient_id.is_(None),
+                    )
                     .limit(2)
                 )
             ).all()
@@ -123,6 +128,87 @@ class ContactIdentity:
                 )
         self._remember(state, patient.id)
         return True
+
+    async def booked_for(
+        self, session: Session, state: ConversationState, name: str
+    ) -> tuple[UUID | None, str] | None:
+        """Who an appointment the caller books for someone else is for. None: the name is
+        the caller's own. Otherwise their family member of that name on file and that
+        name, or no one yet (None) and the name as said. Reads only."""
+        caller = state.identity_state.patient_id if state.identity_state.is_verified else None
+        if caller is None:
+            return None
+        async with self._sessions.begin() as database:
+            await enter_tenant_scope(database, session.request(state))
+            return await self._booked_for(database, session, caller, name)
+
+    @staticmethod
+    async def _booked_for(
+        database: AsyncSession, session: Session, caller: UUID, name: str
+    ) -> tuple[UUID | None, str] | None:
+        own = await database.scalar(
+            select(Patient.display_name).where(
+                Patient.tenant_id == session.tenant_id, Patient.id == caller
+            )
+        )
+        if own is not None and names_match(name, own):
+            return None
+        family = await database.execute(
+            select(Patient.id, Patient.display_name)
+            .where(Patient.tenant_id == session.tenant_id, Patient.contact_patient_id == caller)
+            .order_by(Patient.created_at)
+        )
+        for patient_id, on_file in family:
+            if names_match(name, on_file):
+                return patient_id, on_file
+        return None, name.strip()[:200]
+
+    async def add_family_member(
+        self, session: Session, state: ConversationState, name: str
+    ) -> UUID | None:
+        """The patient an appointment for someone else is booked under: the caller's
+        family member of that name, added under the caller's phone when new."""
+        caller = state.identity_state.patient_id if state.identity_state.is_verified else None
+        if caller is None or not session.writes:
+            return None
+        async with self._sessions.begin() as database:
+            await enter_tenant_scope(database, session.request(state))
+            found = await self._booked_for(database, session, caller, name)
+            if found is None:
+                return caller
+            if found[0] is not None:
+                return found[0]
+            phone = await database.scalar(
+                select(Patient.phone).where(
+                    Patient.tenant_id == session.tenant_id, Patient.id == caller
+                )
+            )
+            if phone is None:
+                return None
+            member = Patient(
+                tenant_id=session.tenant_id,
+                display_name=found[1],
+                phone=phone,
+                language=state.language[:10],
+                contact_patient_id=caller,
+            )
+            database.add(member)
+            await database.flush()
+            return member.id
+
+    async def family_names(self, session: Session, state: ConversationState) -> dict[UUID, str]:
+        """The caller's family members on file, by id: whose appointment is whose."""
+        caller = state.identity_state.patient_id if state.identity_state.is_verified else None
+        if caller is None:
+            return {}
+        async with self._sessions.begin() as database:
+            await enter_tenant_scope(database, session.request(state))
+            rows = await database.execute(
+                select(Patient.id, Patient.display_name).where(
+                    Patient.tenant_id == session.tenant_id, Patient.contact_patient_id == caller
+                )
+            )
+            return {row[0]: row[1] for row in rows}
 
     @staticmethod
     async def _bind(database: AsyncSession, session: Session, patient_id: UUID) -> None:

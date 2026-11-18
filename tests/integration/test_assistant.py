@@ -1,5 +1,6 @@
 """The receptionist by text, the staff who take a thread over, tickets and the test chat."""
 
+from collections.abc import Callable
 from uuid import uuid4
 
 import pytest
@@ -7,9 +8,13 @@ import pytest
 from app.ai.llm.base import ChatRequest, LLMUnavailableError, ToolCall, ToolResult
 from app.ai.models import AiTurn
 from app.appointments.models import Appointment
+from app.appointments.service import AppointmentService
+from app.core.database.unit_of_work import UnitOfWork
 from app.messaging.service import ConversationService, InboundTexts, StaffText, TextAssistant
 from app.messaging.test_chat import TestChat
 from app.notifications.models import OutboundMessage
+from app.patients.models import Patient
+from app.patients.service import PatientService
 from app.settings.schemas import SettingsSection
 from app.settings.service import SettingsService
 from app.tickets.service import NewTicket, TicketService, TicketText, UpdateTicket
@@ -231,3 +236,53 @@ async def test_the_test_chat_looks_things_up_but_changes_nothing(tenancy: Tenanc
     again = await chat.prepare(clinic.owner, prepared.session.conversation_id)
     assert again.session.conversation_id == prepared.session.conversation_id
     assert len(again.state.transcript_turns) == 2
+
+
+def book_first_offered_for(name: str) -> Callable[[ChatRequest], Step]:
+    def step(request: ChatRequest) -> Step:
+        offered = request.turns[-1]
+        assert isinstance(offered, ToolResult) and offered.content["status"] == "available"
+        slot = offered.content["items"][0]
+        return [
+            ToolCall(
+                "c2",
+                "book_appointment",
+                {
+                    "provider_id": slot["provider_id"],
+                    "starts_at": slot["starts_at"],
+                    "patient_name": name,
+                },
+            )
+        ]
+
+    return step
+
+
+async def test_a_caller_books_for_their_mother_in_her_name(tenancy: TenancyFixture) -> None:
+    clinic = await Clinic(tenancy).open()
+    runtime, _ = clinic.runtime(clinic.availability(), book_first_offered_for("Sita Desai"))
+    assistant = TextAssistant(runtime)
+    thread = await clinic.text("Please book my mother Sita Desai in with Dr Rao.")
+    await assistant.answer(clinic.tenant_id, thread)
+    asked = (await clinic.rows(OutboundMessage))[-1].body
+    assert "for Sita Desai" in asked
+    # Nobody is added before the yes.
+    assert len(await clinic.rows(Patient)) == 1
+
+    await clinic.text("YES")
+    await assistant.answer(clinic.tenant_id, thread)
+    patients = {row.id: row for row in await clinic.rows(Patient)}
+    [booked] = await clinic.rows(Appointment)
+    mother = patients[booked.patient_id]
+    assert mother.display_name == "Sita Desai" and mother.id != clinic.patient_id
+    # Reached through the caller's phone, and never taken for the caller.
+    assert (mother.phone, mother.contact_patient_id) == (PATIENT_NUMBER, clinic.patient_id)
+    callers = [row for row in patients.values() if row.contact_patient_id is None]
+    assert [row.id for row in callers] == [clinic.patient_id]
+    # Staff see who booked her in, on the appointment and on her record.
+    [listed] = await AppointmentService(UnitOfWork(clinic.sessions)).list(clinic.owner, 10, 0)
+    assert (listed.patient_name, listed.booked_by_name) == ("Sita Desai", "Meera Shah")
+    record = await PatientService(UnitOfWork(clinic.sessions)).get(clinic.owner, mother.id)
+    assert (record.contact_patient_id, record.contact_name) == (clinic.patient_id, "Meera Shah")
+    own = await PatientService(UnitOfWork(clinic.sessions)).get(clinic.owner, clinic.patient_id)
+    assert own.contact_name is None

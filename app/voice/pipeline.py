@@ -480,9 +480,26 @@ class VoicePipeline:
             if task is not None and task.done() and not task.cancelled():
                 task.result()
 
+    def _newest(self, result: TranscriptionResult) -> tuple[TranscriptionResult, int]:
+        """This turn with any that queued up behind it, as one: the caller's latest words
+        override what they said before, and the model reads them together."""
+        merged = 0
+        while not self._turns.empty():
+            later = self._turns.get_nowait()
+            merged += 1
+            result = replace(
+                result,
+                text=result.text + " " + later.text,
+                confidence=min(result.confidence, later.confidence),
+                language=later.language or result.language,
+            )
+        return result, merged
+
     async def _consume_turns(self) -> None:
         while self._running:
-            result = await self._turns.get()
+            result, merged = self._newest(await self._turns.get())
+            for _ in range(merged):
+                self._turns.task_done()
             try:
                 if self.conversation_state:
                     ConversationStateManager.process_caller_utterance(

@@ -26,6 +26,52 @@ _REFUSE = frozenset[str]().union(*(item.refuse for item in _PACKS))
 _SOFT_NO = frozenset[str]().union(*(item.soft_no for item in _PACKS))
 # "No, that's not quite right": what a no to a read-back says beyond the no itself.
 _NOT_RIGHT = frozenset[str]().union(*(item.not_right for item in _PACKS))
+# How a caller addresses the receptionist ("हाँ Ma'am", "yes madam", "હા બેન"): around a
+# yes it changes nothing. On 17 Nov "हाँ Ma'am" was not read as a yes four times running.
+_ADDRESS = frozenset(
+    {
+        "sir",
+        "ma'am",
+        "maam",
+        "mam",
+        "madam",
+        "madame",
+        "miss",
+        "ji",
+        "जी",
+        "सर",
+        "मैम",
+        "मेम",
+        "मैडम",
+        "मेडम",
+        "साहब",
+        "दीदी",
+        "बहन",
+        "बहनजी",
+        "बेन",
+        "saheb",
+        "sahab",
+        "didi",
+        "ben",
+        "behen",
+        "સર",
+        "સાહેબ",
+        "મેડમ",
+        "મેમ",
+        "બેન",
+        "બહેન",
+        "જી",
+        "señor",
+        "señora",
+        "señorita",
+        "monsieur",
+        "mademoiselle",
+        "herr",
+        "frau",
+        "senhor",
+        "senhora",
+    }
+)
 
 
 def _words(text: str) -> list[str]:
@@ -52,9 +98,21 @@ def confirmation_answer(text: str, language: str = "en") -> bool | None:
             return False
     if not any(word in _AGREE for word in words):
         return None
-    if all(word in _AGREE or word in _FILLER for word in words):
+    if all(word in _AGREE or word in _FILLER or word in _ADDRESS for word in words):
         return True
     return None
+
+
+def leans_yes(text: str) -> bool:
+    """Not a clear yes, but a word of agreement, no refusal and no other time in it
+    ("Yes ma'am, how many times do I say it?"). Never a yes by itself: the caller is
+    asked once more, plainly, instead of the offer being dropped."""
+    words = _words(text)
+    return (
+        confirmation_answer(text) is None
+        and any(word in _AGREE for word in words)
+        and not any(character.isdigit() for character in text)
+    )
 
 
 # A short reply that opens with one of these is a yes to "shall I leave a message?",
@@ -89,5 +147,5 @@ def only_a_no(text: str) -> bool:
     """A no and nothing more ("No, that's wrong"), not a correction ("No, it's Balsar")."""
     if confirmation_answer(text) is not False:
         return False
-    plain = _REFUSE | _SOFT_NO | _FILLER | _NOT_RIGHT
+    plain = _REFUSE | _SOFT_NO | _FILLER | _NOT_RIGHT | _ADDRESS
     return all(word in plain for word in _words(text))

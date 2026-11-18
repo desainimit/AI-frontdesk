@@ -36,6 +36,18 @@ CMD ["python", "-m", "app.serve"]
 FROM base AS worker
 RUN apt-get update && apt-get install --no-install-recommends -y libgl1 libglib2.0-0     && rm -rf /var/lib/apt/lists/*
 COPY --from=worker-builder --chown=frontdesk:frontdesk /srv/app/.venv ./.venv
+# Docling's models are part of the image. The container's filesystem is read-only, so a
+# model fetched on first use failed every PDF (RapidOCR writes into its own package
+# folder). With DOCLING_ARTIFACTS_PATH set, Docling never downloads while running.
+ENV DOCLING_ARTIFACTS_PATH=/srv/app/docling-models
+RUN docling-tools models download layout tableformer -o "$DOCLING_ARTIFACTS_PATH"
+# Only the PyTorch OCR set: it is the engine Docling picks here (no onnxruntime). Its
+# files come from modelscope.cn, which Docling gives 5 seconds to answer and which often
+# misses that. A finished file is skipped on the next try, so a retry resumes.
+RUN for try in 1 2 3 4 5 6; do \
+      docling-tools models download rapidocr --rapidocr-backend-lang torch:ch -o "$DOCLING_ARTIFACTS_PATH" && exit 0; \
+      echo "RapidOCR download failed (try $try of 6), retrying"; sleep 10; \
+    done; exit 1
 COPY --chown=frontdesk:frontdesk alembic.ini ./alembic.ini
 COPY --chown=frontdesk:frontdesk migrations ./migrations
 COPY --chown=frontdesk:frontdesk app ./app

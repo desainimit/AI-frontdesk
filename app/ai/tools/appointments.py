@@ -7,7 +7,7 @@ only then writes. A test chat proposes nothing and writes nothing.
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -30,7 +30,8 @@ from app.appointments.commands import (
 from app.appointments.service import AppointmentService
 from app.calendar_sync.service import CalendarService
 from app.calls.access import CallPatientAccess, IdentifyPatient, normalize_access_code
-from app.conversation.confirmation import confirmation_answer, only_a_no
+from app.conversation.confirmation import confirmation_answer, leans_yes, only_a_no
+from app.conversation.for_whom import for_someone_else, only_a_relation, themselves
 from app.conversation.manager import ConversationStateManager
 from app.conversation.promises import asked_not_chose
 from app.conversation.state import (
@@ -49,6 +50,15 @@ from app.core.errors import ApplicationError
 from app.notifications.templates import when
 
 Action = Literal["book_appointment", "cancel_appointment", "reschedule_appointment"]
+
+
+class NoPatientError(ApplicationError):
+    """Nobody to book the family member under (the caller's record is gone)."""
+
+    code = "patient_unavailable"
+    public_message = (
+        "Sorry, I can't do that one from here right now. The front desk can help you with it."
+    )
 
 
 class ToolInput(BaseModel):
@@ -102,11 +112,19 @@ class AvailabilityInput(ToolInput):
     # From list_services; sets the slot length. Leave out for the clinic's usual length.
     service_id: UUID | None = None
     visit_type: VisitType | None = Field(
-        default=None, description="For a new booking, as the caller said it."
+        default=None, description="As the caller said it; follow_up only when they said so."
     )
     moving: bool = Field(default=False, description="New time for an existing appointment.")
     specialty: str | None = Field(
         default=None, max_length=60, description="The kind of doctor needed, as in their 'for'."
+    )
+    patient_name: str | None = Field(
+        default=None,
+        max_length=120,
+        description=(
+            "Only when it is for someone else (their child, a parent): that person's name "
+            "as said, such as 'Sita Desai', never 'my mother'. Leave out when it is for them."
+        ),
     )
     starts_at: AwareDatetime
     ends_at: AwareDatetime
@@ -119,6 +137,23 @@ class BookInput(ToolInput):
     visit_type: VisitType | None = None
     reason: str = Field(
         default="", max_length=200, description="What the visit is for, in their few words."
+    )
+    patient_name: str | None = Field(
+        default=None,
+        max_length=120,
+        description=(
+            "Only when it is for someone else (their child, a parent): that person's name "
+            "as said, such as 'Sita Desai', never 'my mother'. Leave out when it is for them."
+        ),
+    )
+
+    still_to_book: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
+        default_factory=list[str],
+        max_length=5,
+        description=(
+            "When they asked to book several people ('my two brothers'): the names of "
+            "those still to book after this one, 'me' for the caller. Empty otherwise."
+        ),
     )
 
 
@@ -180,6 +215,13 @@ def _note_named_doctor(doctors: list[dict[str, Any]], state: ConversationState) 
                     state.doctor_reminded = False
                 state.chosen_doctor = str(doctor.get("id"))
                 state.doctor_settled = True
+
+
+def _same_instant(given: object, iso: str) -> bool:
+    try:
+        return datetime.fromisoformat(str(given)) == datetime.fromisoformat(iso)
+    except ValueError:
+        return False
 
 
 def _fits(doctor: dict[str, Any], wanted: str) -> bool:
@@ -341,6 +383,8 @@ class AppointmentFlow:
         command = AvailabilityInput.model_validate(payload.model_dump())
         if command.visit_type is not None:
             state.visit_type = command.visit_type
+        if command.patient_name and not command.moving:
+            state.booking_for = command.patient_name.strip()
         # The model may leave out `moving` after listing what they have booked.
         moving = command.moving or (state.listed_own_appointments and command.visit_type is None)
         if not moving:
@@ -407,15 +451,24 @@ class AppointmentFlow:
     async def _last_visit(
         self, session: Session, state: ConversationState
     ) -> dict[str, Any] | None:
-        """The person's last visit, when they may hear about their own appointments."""
+        """The patient's last visit, when the caller may hear about their appointments:
+        the caller's own, or that of the family member they are booking for."""
         if self._must_be_known(session, state, managing=True) is not None:
             return None
+        patient_id = state.identity_state.patient_id
+        if state.booking_for:
+            found = await self.identity.booked_for(session, state, state.booking_for)
+            if found is not None:
+                if found[0] is None:
+                    return {"earlier_visits": False}
+                patient_id = found[0]
         try:
             rows = await self.appointments.list(
                 session.request(state),
                 1,
                 0,
                 status="booked",
+                patient_id=patient_id,
                 starts_to=datetime.now(UTC),
                 newest_first=True,
             )
@@ -574,6 +627,11 @@ class AppointmentFlow:
         timezone = session.configuration.clinic.timezone
         if which == "upcoming" and rows:
             state.listed_own_appointments = True
+        family = (
+            await self.identity.family_names(session, state)
+            if any(row.patient_id != state.identity_state.patient_id for row in rows)
+            else {}
+        )
         return Outcome(
             status="appointments" if rows else f"no_{which}_appointments",
             items=[
@@ -588,6 +646,8 @@ class AppointmentFlow:
                     "when": said(session, row.starts_at, timezone, state.language),
                     "starts_at": row.starts_at.isoformat(),
                     "status": row.status,
+                    # A family member's appointment; their own has no "for".
+                    **({"for": family[row.patient_id]} if row.patient_id in family else {}),
                 }
                 for row in rows
             ],
@@ -643,6 +703,28 @@ class AppointmentFlow:
             state.last_caller_utterance or "", state.active_flow_state.offered_slots
         ):
             return Outcome(status="no_time_chosen", next="answer_them_then_ask_which_time")
+        for_whom: str | None = None
+        if action == "book_appointment":
+            booking = BookInput.model_validate(payload.model_dump())
+            asked = self._ask_who_it_is_for(state, booking)
+            if asked is not None:
+                return asked
+            named = (booking.patient_name or state.booking_for or "").strip()
+            if named and themselves(named):
+                named = state.booking_for = ""
+            if named:
+                state.booking_for = named
+                found = await self.identity.booked_for(session, state, named)
+                # None: the name is the caller's own.
+                for_whom = found[1] if found is not None else None
+            # The one being booked now is not still to book.
+            state.still_to_book = [
+                person.strip()
+                for person in booking.still_to_book
+                if person.strip()
+                and not (named and names_match(person, named))
+                and not (not named and themselves(person))
+            ]
         request = session.request(state)
         params = payload.model_dump(mode="json")
         provider_id: UUID
@@ -654,6 +736,7 @@ class AppointmentFlow:
             asked = await self._ask_visit_type_first(session, state)
             if asked is not None:
                 return asked
+            params.pop("still_to_book", None)
             params["visit_type"] = state.visit_type
             params["reason"] = booking.reason.strip() or None
             # Reuse domain availability validation. A fresh slot check still occurs on commit.
@@ -669,6 +752,8 @@ class AppointmentFlow:
             if selected is None:
                 return Outcome(status="slot_unavailable", next="check_availability_again")
             params["patient_id"] = str(request.patient_id)
+            # Added or found among their family on the yes (before_turn).
+            params["patient_name"] = for_whom
             state.appointment_draft = AppointmentDraft(
                 provider_id=provider_id, start_time=selected.starts_at, end_time=selected.ends_at
             )
@@ -676,9 +761,10 @@ class AppointmentFlow:
             provider, timezone = await self._provider(session, state, provider_id)
             offer = spoken(
                 state.language,
-                "book_offer",
+                "book_offer_for" if for_whom else "book_offer",
                 time=said(session, selected.starts_at, timezone, state.language),
                 provider=provider,
+                name=for_whom,
             )
         else:
             appointment_id = UUID(str(params["appointment_id"]))
@@ -729,6 +815,32 @@ class AppointmentFlow:
         state.active_flow_state.transition(FlowStep.AWAITING_CONFIRMATION)
         state.active_intent = action
         return Outcome(status="confirmation_required", say=summary)
+
+    @staticmethod
+    def _ask_who_it_is_for(state: ConversationState, booking: BookInput) -> Outcome | None:
+        """A booking in the caller's own name after they spoke of someone else ("for my
+        mother") is asked about once; a relation without a name ("my mother") is asked
+        for the name."""
+        named = (booking.patient_name or state.booking_for or "").strip()
+        if named and only_a_relation(named, state.language):
+            state.booking_for = None
+            return Outcome(
+                status="patient_name_needed",
+                next="ask_the_name_of_the_person_it_is_for_then_book_again_with_patient_name",
+            )
+        if named or state.asked_who_for:
+            return None
+        spoke_of_others = any(
+            turn.speaker == "caller" and for_someone_else(turn.text, state.language)
+            for turn in state.transcript_turns[state.doctor_from_turn :]
+        )
+        if not spoke_of_others:
+            return None
+        state.asked_who_for = True
+        return Outcome(
+            status="ask_who_it_is_for",
+            next="ask_if_it_is_for_them_or_for_whom_then_book_again_with_patient_name_if_not",
+        )
 
     async def _provider(
         self, session: Session, state: ConversationState, provider_id: UUID
@@ -787,6 +899,12 @@ class AppointmentFlow:
                 and confirmation.action == operation.action
                 and confirmation.action_params == operation.params
             )
+            if valid and answer is None and not operation.asked_again and leans_yes(utterance):
+                # It sounded like a yes but was not clear. Dropping the offer would have
+                # the model make it again in the same words (17 Nov: four times), so the
+                # server asks once more, plainly, and keeps it.
+                operation.asked_again = True
+                return Direct(spoken(state.language, "confirm_unclear"), operation.action)
             if not valid or answer is not True:
                 # Revisions and interruptions discard the old proposal, even after a previous yes.
                 state.appointment_operation = None
@@ -801,12 +919,19 @@ class AppointmentFlow:
         # Resuming an interrupted operation uses exactly the same server key and arguments.
         request = session.request(state)
         params = operation.params.copy()
+        for_whom = None
         try:
             if operation.action == "book_appointment":
+                for_whom = params.pop("patient_name", None)
+                if for_whom:
+                    member = await self.identity.add_family_member(session, state, str(for_whom))
+                    if member is None:
+                        raise NoPatientError()
+                    params["patient_id"] = str(member)
                 result = await self.appointments.book(
                     request, BookAppointment.model_validate(params), operation.key
                 )
-                key = "booked"
+                key = "booked_for" if for_whom else "booked"
             elif operation.action == "cancel_appointment":
                 identity = UUID(str(params.pop("appointment_id")))
                 result = await self.appointments.cancel(
@@ -819,13 +944,31 @@ class AppointmentFlow:
                     request, identity, RescheduleAppointment.model_validate(params), operation.key
                 )
                 key = "moved"
-            _, timezone = await self._provider(session, state, result.provider_id)
+            provider, timezone = await self._provider(session, state, result.provider_id)
+            following = (
+                state.still_to_book[0]
+                if operation.action == "book_appointment" and state.still_to_book
+                else None
+            )
             message = spoken(
                 state.language,
-                key,
+                f"{key}_short" if following else key,
                 time=said(session, result.starts_at, timezone, state.language),
                 reference=result.reference,
+                name=for_whom if operation.action == "book_appointment" else None,
             )
+            if following:
+                # 18 Nov: two brothers asked for; after the first the server said
+                # "anything else?" and the caller had to remind it of the second.
+                you = themselves(following)
+                message += " " + spoken(
+                    state.language,
+                    "next_booking",
+                    next=(state.caller_name or spoken(state.language, "you_for"))
+                    if you
+                    else following,
+                    provider=provider,
+                )
         except ApplicationError as error:
             operation.status = "completed"
             confirmation.reset()
@@ -846,11 +989,34 @@ class AppointmentFlow:
         operation.status = "completed"
         confirmation.reset()
         state.active_flow_state.transition(FlowStep.COMPLETED)
-        # Another booking on this call starts with the kind of visit and the doctor again.
-        state.doctor_settled = state.doctor_reminded = state.visit_type_asked = False
+        # A time just booked is no longer on offer.
+        booked_at = result.starts_at.isoformat()
+        state.active_flow_state.offered_slots = [
+            slot
+            for slot in state.active_flow_state.offered_slots
+            if not (
+                str(slot.get("provider_id")) == str(result.provider_id)
+                and _same_instant(slot.get("starts_at"), booked_at)
+            )
+        ]
+        state.doctor_reminded = state.visit_type_asked = False
         state.listed_own_appointments = False
         state.visit_type = None
-        state.chosen_doctor = None
         state.doctor_from_turn = len(state.transcript_turns)
+        if operation.action == "book_appointment" and state.still_to_book:
+            # The next person in the group: the same doctor unless they say otherwise,
+            # and their own kind of visit.
+            following = state.still_to_book.pop(0)
+            state.booking_for = None if themselves(following) else following
+            state.asked_who_for = True
+            state.doctor_settled = True
+            state.chosen_doctor = str(result.provider_id)
+        else:
+            # Another booking on this call starts with the kind of visit and the doctor.
+            state.doctor_settled = False
+            state.booking_for = None
+            state.asked_who_for = False
+            state.chosen_doctor = None
+            state.still_to_book = []
         ConversationStateManager.record_tool_call(state, operation.action)
         return Direct(message, operation.action)

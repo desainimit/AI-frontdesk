@@ -3,7 +3,7 @@ sentence while the rest is still being written, and whatever has to follow it.""
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from time import monotonic
 
@@ -16,7 +16,7 @@ from app.ai.memory import summarize_earlier
 from app.ai.prompts import HISTORY_TURNS
 from app.ai.session import Session
 from app.ai.usage import record_turn
-from app.ai.wording import filler, spoken
+from app.ai.wording import filler, holding, spoken
 from app.audit.events import AuditAction
 from app.calls.service import CallService
 from app.conversation.backchannel import is_closing, is_line_check, says_farewell, wants_to_end
@@ -57,6 +57,11 @@ ACK_AFTER_SECONDS = 0.2
 # A wait longer than this gets a second, softer line. A lookup is narrated as it starts
 # instead (see app.voice.narration).
 FILLER_AFTER_SECONDS = 3.0
+# A lookup still going on after the first line: a short "nearly there" this long after
+# the last thing said, and again after as long, a few times at most. On 17 Nov a
+# reply took seven seconds after one line, and the caller heard nothing.
+HOLD_AFTER_SECONDS = 3.5
+MAX_HOLDS = 3
 # Recognition this unsure of a few words is asked for again, not answered. A longer
 # sentence goes to the model, which can ask about just the part that was unclear.
 UNCLEAR_BELOW = 0.5
@@ -101,6 +106,9 @@ class CallReceptionist:
         # Set once the call has been put through to a person.
         self.transferred = False
         self._fillers = 0
+        self._holds = 0
+        # The last waiting line said; the next one is another, so none comes twice running.
+        self._last_wait: str | None = None
         # Lookup narrations and fillers already said on this call; none is said twice.
         self._said_lines: set[str] = set()
         # What a noise interrupted, said once the caller turns out to have said nothing.
@@ -387,15 +395,34 @@ class CallReceptionist:
             items.append((speech, record))
             queue.put_nowait(speech)
 
-        async def say_filler() -> None:
-            self._fillers += 1
-            line = filler(self.state.language, self._fillers)
-            if acked and not any(record for _, record in items):
-                # "Okay," was just said: not "Okay, let me think." straight after.
-                line = after_acknowledgement(line, self.state.language)
-            if line and line not in self._said_lines:
-                self._said_lines.add(line)
-                await enqueue(line, record=False, cache=True, how=self._short_line_delivery())
+        async def say_waiting(pick: Callable[[], str]) -> bool:
+            """A short line while the lookup goes on. Lines come round again on a long
+            call (on 17 Nov they had all been used after four minutes, and lookups were
+            then silent), but never the same one twice running."""
+            for _ in range(3):
+                line = pick()
+                if acked and not any(record for _, record in items):
+                    # "Okay," was just said: not "Okay, let me think." straight after.
+                    line = after_acknowledgement(line, self.state.language)
+                if line and line != self._last_wait:
+                    self._last_wait = line
+                    await enqueue(line, record=False, cache=True, how=self._short_line_delivery())
+                    return True
+            return False
+
+        async def say_filler() -> bool:
+            def pick() -> str:
+                self._fillers += 1
+                return filler(self.state.language, self._fillers)
+
+            return await say_waiting(pick)
+
+        async def say_holding() -> bool:
+            def pick() -> str:
+                self._holds += 1
+                return holding(self.state.language, self._holds)
+
+            return await say_waiting(pick)
 
         # The reply is written in the background so the first sentence can be spoken
         # while the next is still on its way.
@@ -407,8 +434,14 @@ class CallReceptionist:
         # At most one per reply.
         fill_at: float | None = monotonic() + FILLER_AFTER_SECONDS if fillers else None
         ack_at: float | None = monotonic() + ACK_AFTER_SECONDS if acknowledge else None
+        # After the first waiting line, while nothing of the answer has been said.
+        hold_at: float | None = None
+        holds = 0
         narrated = False
         acked = False
+
+        def answering() -> bool:
+            return any(record for _, record in items)
 
         def follows_ack(text: str) -> str:
             """Nothing recorded said yet after the acknowledgement: no second "Sure,"."""
@@ -418,12 +451,21 @@ class CallReceptionist:
 
         try:
             while True:
-                deadlines = [at for at in (ack_at, fill_at) if at is not None]
+                deadlines = [at for at in (ack_at, fill_at, hold_at) if at is not None]
                 try:
                     wait = max(0.0, min(deadlines) - monotonic()) if deadlines else None
                     event = await asyncio.wait_for(events.get(), wait)
                 except TimeoutError:
                     # Whichever was due first; a timer can wake a little early.
+                    due = min(deadlines)
+                    if hold_at is not None and hold_at == due:
+                        hold_at = None
+                        if fillers and not answering() and holds < MAX_HOLDS:
+                            holds += 1
+                            await say_holding()
+                            if holds < MAX_HOLDS:
+                                hold_at = monotonic() + HOLD_AFTER_SECONDS
+                        continue
                     if ack_at is not None and (fill_at is None or ack_at <= fill_at):
                         ack_at = None
                         if acknowledge and not items:
@@ -438,7 +480,8 @@ class CallReceptionist:
                             )
                         continue
                     fill_at = None
-                    await say_filler()
+                    if await say_filler():
+                        hold_at = monotonic() + HOLD_AFTER_SECONDS
                     continue
                 if event is None:
                     break
@@ -452,7 +495,7 @@ class CallReceptionist:
                         # The server says that itself, in the call's language, as the
                         # lookup starts.
                         continue
-                    fill_at = ack_at = None
+                    fill_at = ack_at = hold_at = None
                     if event.urgent:
                         # A safety alarm: whatever is still queued or playing gives way.
                         player.cancel()
@@ -487,6 +530,10 @@ class CallReceptionist:
                             line = follows_ack(line)
                             if line:
                                 await enqueue(line, record=False)
+                                hold_at = monotonic() + HOLD_AFTER_SECONDS
+                    elif fillers and not answering() and hold_at is None and holds < MAX_HOLDS:
+                        # Another lookup in the same reply, with something said already.
+                        hold_at = monotonic() + HOLD_AFTER_SECONDS
                 elif isinstance(event, Handoff):
                     handoff = event
                 elif isinstance(event, Done):

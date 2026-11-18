@@ -84,9 +84,56 @@ def _digits(match: re.Match[str]) -> str:
 # An appointment number, said letter by letter and digit by digit: "A, 1 0 4 2".
 _REFERENCE = re.compile(r"\bA-(\d{1,7})\b")
 
+# A name with "ji" (or bhai, ben, sahab) in another script: "Nimit जी" or "Nimitજી" when
+# the name is stored in English letters. The voice changes language between the two
+# and pauses there (18 Nov), so the honorific is said in the name's script: "Nimit ji",
+# "निमित जी", "નિમિત જી".
+_HONORIFICS: dict[str, tuple[str, str, str]] = {
+    # Latin, Devanagari, Gujarati
+    "ji": ("ji", "जी", "જી"),
+    "bhai": ("bhai", "भाई", "ભાઈ"),
+    "ben": ("ben", "बेन", "બેન"),
+    "sahab": ("sahab", "साहब", "સાહેબ"),
+}
+_BY_WRITING = {written.casefold(): forms for forms in _HONORIFICS.values() for written in forms}
+_DEVANAGARI = "ऀ-ॿ"
+_GUJARATI = "઀-૿"
+_HONORIFIC = re.compile(
+    r"(?P<name>(?:[A-Za-z]{2,}|[ऀ-ॿ]{2,}|[઀-૿]{2,}))"
+    r"(?P<gap>\s?)"
+    r"(?P<title>" + "|".join(sorted(_BY_WRITING, key=len, reverse=True)) + r")"
+    r"(?![A-Za-z" + _DEVANAGARI + _GUJARATI + r"])",
+    re.IGNORECASE,
+)
+
+
+def _script(word: str) -> int:
+    first = word[0]
+    if "ऀ" <= first <= "ॿ":
+        return 1
+    if "઀" <= first <= "૿":
+        return 2
+    return 0
+
+
+def _one_script(match: re.Match[str]) -> str:
+    name, title = match["name"], match["title"]
+    script = _script(name)
+    if script == _script(title):
+        # Already one script ("निमित जी", "Nimit ji", "નિમિતભાઈ"): as written.
+        return match[0]
+    return f"{name} {_BY_WRITING[title.casefold()][script]}"
+
+
+def one_script_honorifics(text: str) -> str:
+    """ "Nimit जी" as "Nimit ji", "निमित ji" as "निमित जी": a name and its honorific in
+    one script, so they are said together, in every language."""
+    return _HONORIFIC.sub(_one_script, text)
+
 
 def speakable(text: str, language: str | None = None) -> str:
     code = normalize_language(language or "en")
+    text = one_script_honorifics(text)
     text = _REFERENCE.sub(lambda match: "A, " + " ".join(match[1]), text)
     text = _DIGITS.sub(_digits, text)
     if code in {"en", "hi-Latn"}:

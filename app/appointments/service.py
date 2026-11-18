@@ -55,7 +55,7 @@ class AppointmentService:
         self, context: RequestContext, command: BookAppointment, idempotency_key: str | None = None
     ) -> AppointmentView:
         require_permission(context, Permission.APPOINTMENT_WRITE)
-        if context.actor_type == ActorType.CALLER and command.patient_id != context.patient_id:
+        if context.actor_type == ActorType.CALLER and context.patient_id is None:
             raise AuthorizationError()
         if command.starts_at > datetime.now(UTC):
             await self._check_calendar_now(
@@ -70,10 +70,15 @@ class AppointmentService:
                     return replay
                 if command.starts_at <= datetime.now(UTC):
                     raise PastTimeError()
+                patient = await tx.patients.get(command.patient_id)
                 if (
-                    await tx.providers.get(command.provider_id) is None
-                    or await tx.patients.get(command.patient_id) is None
+                    context.actor_type == ActorType.CALLER
+                    and command.patient_id != context.patient_id
+                    and (patient is None or patient.contact_patient_id != context.patient_id)
                 ):
+                    # A caller books for themselves or someone they booked for before.
+                    raise AuthorizationError()
+                if await tx.providers.get(command.provider_id) is None or patient is None:
                     raise NotFoundError()
                 end = await self._end(
                     context, tx, command.provider_id, command.service_id, command.starts_at
@@ -121,8 +126,11 @@ class AppointmentService:
     ) -> list[AppointmentView]:
         providers = await tx.providers.display_names({row.provider_id for row in entities})
         patients: dict[UUID, str] = {}
+        contacts: dict[UUID, str] = {}
         if has_permission(context, Permission.PATIENT_READ):
-            patients = await tx.patients.display_names({row.patient_id for row in entities})
+            ids = {row.patient_id for row in entities}
+            patients = await tx.patients.display_names(ids)
+            contacts = await tx.patients.contacts(ids)
         services = await tx.schedule.service_names(
             {row.service_id for row in entities if row.service_id}
         )
@@ -131,6 +139,7 @@ class AppointmentService:
                 update={
                     "provider_name": providers.get(row.provider_id),
                     "patient_name": patients.get(row.patient_id),
+                    "booked_by_name": contacts.get(row.patient_id),
                     "service_name": services.get(row.service_id) if row.service_id else None,
                 }
             )

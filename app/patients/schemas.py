@@ -47,6 +47,10 @@ class PatientView(BaseModel):
     language: str | None
     sms_opt_out: bool
     created_at: datetime
+    # A family member booked by another patient and reached through that patient's phone:
+    # who that is. Empty for everyone else.
+    contact_patient_id: UUID | None = None
+    contact_name: str | None = None
 
 
 class UpdatePatientVerification(BaseModel):

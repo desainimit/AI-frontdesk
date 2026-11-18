@@ -44,7 +44,7 @@ from app.ai.wording import spoken
 from app.conversation.confirmation import confirmation_answer
 from app.conversation.language import CHECK_WORDS, reply_fits
 from app.conversation.manager import ConversationStateManager
-from app.conversation.promises import promises_a_lookup, settles_a_time
+from app.conversation.promises import claims_a_booking, promises_a_lookup, settles_a_time
 from app.conversation.redaction import redact_verification_secrets
 from app.conversation.state import ConversationState, SafetyDecision
 from app.core.errors import ApplicationError
@@ -80,6 +80,15 @@ BOOK_IT = (
     "until book_appointment and their yes. If they chose it, call book_appointment now "
     "(register_patient first if person_is_known is false) without saying anything first. "
     "If they did not choose it, say nothing."
+)
+
+# Not the caller: the server, when a reply said something is booked and nothing is.
+NOT_BOOKED = (
+    "(Server note, not the caller.) You said it is booked, or that you are booking it, "
+    "but nothing is booked: only book_appointment and their yes to the server's question "
+    "book anything. If they chose a time, call book_appointment now with exactly that "
+    "time, without saying anything first. Otherwise tell them in one short sentence that "
+    "it is not booked yet, and ask which time they want."
 )
 
 Outcome = Literal[
@@ -154,6 +163,17 @@ def _reminder(state: ConversationState, completed: Completed) -> str | None:
         settled = settles_a_time(text, state.active_flow_state.offered_slots)
         if settled is not None:
             return BOOK_IT.format(time=settled)
+    # 17 Nov: "मैं अभी बुक कर देती हूँ", then "बुक कर दिया है" for a time never offered,
+    # and nothing was booked.
+    # Only while times are on offer: an appointment they already have may be spoken of.
+    operation = state.appointment_operation
+    if (
+        claims_a_booking(text)
+        and state.active_flow_state.offered_slots
+        and not state.listed_own_appointments
+        and (operation is None or operation.action != "book_appointment")
+    ):
+        return NOT_BOOKED
     return None
 
 
@@ -534,15 +554,24 @@ class Engine:
         try:
             if call.name in MUTATION_TOOLS and proposals > 1:
                 raise ToolValidationError("Propose one change at a time")
-            return await self.registry.execute(session, state, call), True
+            result, ok = await self.registry.execute(session, state, call), True
         except AssistantAuthorizationError:
             raise
         except (ToolValidationError, ValidationError, ValueError):
             # The model can read this and try again with better arguments.
-            return {"status": "invalid_arguments"}, False
+            result, ok = {"status": "invalid_arguments"}, False
         except (TimeoutError, ApplicationError) as error:
             code = error.code if isinstance(error, ApplicationError) else "timeout"
-            return {"status": "failed", "reason": code}, False
+            result, ok = {"status": "failed", "reason": code}, False
+        logger.info(
+            "assistant_tool",
+            extra={
+                "conversation_id": str(session.conversation_id),
+                "tool": call.name,
+                "status": str(result.get("status", "")),
+            },
+        )
+        return result, ok
 
     async def _answer(self, state: ConversationState, words: str) -> bool | None:
         """The reply read as yes or no, when the caller was asked something."""
@@ -552,8 +581,18 @@ class Engine:
         if not booking and not naming and not (self.safety.ask_first and handover.pending(state)):
             return None
         answer = confirmation_answer(words, state.language)
+        source = "rules"
         if answer is None and self.consent is not None:
             answer = await self.consent.read(state.last_agent_response or "", words)
+            source = "model"
+        logger.info(
+            "assistant_answer_read",
+            extra={
+                "source": source,
+                "answer": {True: "yes", False: "no", None: "unclear"}[answer],
+                "about": "booking" if booking else "name" if naming else "transfer",
+            },
+        )
         return answer
 
     def _handoff_line(self, state: ConversationState) -> str:

@@ -18,6 +18,11 @@ def filler(language: str, turn: int) -> str:
     return choices[turn % len(choices)]
 
 
+def holding(language: str, turn: int) -> str:
+    choices = pack(language).holding
+    return choices[turn % len(choices)]
+
+
 def spoken(language: str, key: str, **values: Any) -> str:
     text = pack(language).messages[key].format(**values)
     # "at 5 p.m." ending a sentence keeps one full stop.

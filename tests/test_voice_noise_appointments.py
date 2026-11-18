@@ -67,13 +67,16 @@ async def test_half_heard_words_while_it_talks_are_taken_for_background() -> Non
 class Appointments:
     """Stands in for the appointment service and notes what was asked."""
 
-    def __init__(self) -> None:
+    def __init__(self, patient: Any = None) -> None:
         self.asked: list[dict[str, Any]] = []
+        self.patient = patient
 
     async def list(self, context: Any, limit: int, offset: int, **filters: Any) -> list[Any]:
         self.asked.append({"limit": limit, **filters})
         row = MagicMock(
             id=uuid4(),
+            # The caller's own appointment, not one booked for a family member.
+            patient_id=self.patient,
             provider_id=uuid4(),
             provider_name="Dr. Rao",
             service_name="Follow-up visit",
@@ -89,10 +92,11 @@ async def test_a_caller_hears_their_appointments_the_spoken_way(
     which: Literal["upcoming", "past"],
 ) -> None:
     _, flow, _ = build_tools(MagicMock(), MagicMock(), None)
-    appointments = Appointments()
+    caller = uuid4()
+    appointments = Appointments(caller)
     flow.appointments = appointments  # type: ignore[assignment]
     session, state = voice_call(clinic())
-    state.identity_state.record_attempt(True, uuid4())
+    state.identity_state.record_attempt(True, caller)
     state.identity_state.identifier_type = IdentifierType.ACCESS_CODE
     result = await flow.list_appointments(session, state, AppointmentsInput(which=which))
     item = result.model_dump()["items"][0]

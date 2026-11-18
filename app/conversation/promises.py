@@ -38,6 +38,35 @@ _PROMISE = re.compile(
 )
 
 
+# "Booked", "I'm booking it now": only the server books, after the caller's yes.
+_BOOKED = re.compile(
+    "|".join(
+        (
+            r"\b(is|it's|you're|you are|have|i've|i have|i'll|i will|all)\s+"
+            r"(now\s+|just\s+)?(booked|book it|set|confirmed)\b",
+            r"\bbooked\b",
+            # Hindi and Hinglish
+            r"बुक\s?(कर\s?(दिया|दी|दिए|देती|देता|रही|रहा)|हो\s?(गया|गई|चुका))",
+            r"(पक्का|confirm)\s?(हो\s?गया|कर\s?दिया)",
+            r"\bbook\s?(kar\s?(diya|di|deti|deta)|ho\s?(gaya|gayi))\b",
+            # Gujarati
+            r"બુક\s?(કરી\s?(દીધ|દઉં\s?છું)|થઈ\s?ગ)",
+            # Spanish, French, German, Portuguese
+            r"\b(reservad[ao]|queda reservad)",
+            r"\b(c'est |est )?réservée?\b",
+            r"\bgebucht\b",
+            r"\b(agendad[ao]|marcad[ao])\b",
+        )
+    ),
+    re.IGNORECASE,
+)
+
+
+def claims_a_booking(text: str) -> bool:
+    """The reply says an appointment is booked, or is being booked right now."""
+    return bool(_BOOKED.search(text))
+
+
 def promises_a_lookup(text: str) -> bool:
     return bool(_PROMISE.search(text))
 

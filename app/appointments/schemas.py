@@ -33,6 +33,8 @@ class AppointmentView(BaseModel):
     provider_name: str | None = None
     patient_name: str | None = None
     service_name: str | None = None
+    # Who booked a family member in (a son for his mother), with the patient name.
+    booked_by_name: str | None = None
 
     @computed_field
     @property

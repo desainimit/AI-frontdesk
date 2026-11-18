@@ -430,6 +430,8 @@ class AppointmentOperation(BaseModel):
     key: str
     summary: str
     status: Literal["proposed", "executing", "completed"] = "proposed"
+    # The caller's reply seemed a yes but was not clear, and they were asked again.
+    asked_again: bool = False
 
 
 class TranscriptTurn(BaseModel):
@@ -491,6 +493,14 @@ class ConversationState(BaseModel):
     # asked before the doctors are checked, once per booking.
     visit_type: Literal["new_patient", "follow_up", "other"] | None = None
     visit_type_asked: bool = False
+    # Someone else the caller is booking for ("my mother Sita"), as the model passed it,
+    # and whether they were asked who it is for after speaking of someone else. Kept
+    # with the operation: a text conversation is reloaded between messages.
+    booking_for: str | None = Field(default=None, max_length=120)
+    asked_who_for: bool = False
+    # Others the caller asked to book on this call ("my two brothers"), after the one
+    # being booked now: the server goes on to the next instead of "anything else?".
+    still_to_book: list[str] = Field(default_factory=list[str], max_length=5)
     # Their upcoming appointments were listed: a time check now is for moving one.
     listed_own_appointments: bool = False
     # The receptionist said goodbye: a last "okay" or silence ends the call.
