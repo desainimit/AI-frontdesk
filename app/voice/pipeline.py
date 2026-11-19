@@ -2,7 +2,7 @@ import asyncio
 import base64
 import logging
 import re
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import suppress
 from dataclasses import replace
@@ -51,6 +51,10 @@ DEVANAGARI = re.compile("[ऀ-ॿ]")
 # The breath a person takes between two lines said in a row ("Hi Nimit!" ... "Thank you
 # for calling").
 BEAT_SECONDS = 0.35
+# The caller's audio kept while recognition connects: ten seconds of 20 ms frames.
+EARLY_AUDIO_FRAMES = 500
+# How long new speech waits for the voice's connection to open before making its own.
+WARM_UP_WAIT_SECONDS = 1.5
 # Telephone silence, 20 ms of it.
 SILENT_FRAME = bytes([0xFF]) * ULAW_FRAME
 # How a finished sentence ends, as opposed to the first clause of one said ahead.
@@ -60,6 +64,28 @@ SENTENCE_ENDS = (".", "?", "!", "।", "?")
 class PhraseStore(Protocol):
     async def get(self, voice: str, language: str, text: str) -> bytes | None: ...
     async def put(self, voice: str, language: str, text: str, audio: bytes) -> None: ...
+
+
+def phrase_parts(
+    tts: TextToSpeechProvider,
+    voice_id: str | None,
+    language: str | None,
+    text: str,
+    delivery: Delivery = NEUTRAL,
+) -> tuple[str, str | None, str]:
+    """How `text` is said on a call: the voice it is kept under, the language it is
+    spoken in, and the words as spoken. Made ahead of a call, it must match exactly."""
+    voice = str(getattr(tts, "voice_key", tts.name)) + ":" + (voice_id or "")
+    if delivery != NEUTRAL:
+        # The same words said differently are different audio.
+        voice += ":" + delivery.name
+    # Said the way a person reads it; the transcript keeps the written form.
+    spoken = speakable(text, language)
+    if language in {None, "en", "hi-Latn"} and DEVANAGARI.search(text):
+        # Hindi script in an English or Hinglish call (a name, a phrase): read with
+        # Hindi pronunciation rather than spelled out by the English voice.
+        language = "hi"
+    return voice, language, spoken
 
 
 class Speech:
@@ -199,6 +225,14 @@ class VoicePipeline:
 
         self._stt_stream: STTStream | None = None
         self._stt_task: asyncio.Task[None] | None = None
+        # The caller's audio from before recognition connected, sent to it once it has.
+        self._early_audio: deque[bytes] = deque(maxlen=EARLY_AUDIO_FRAMES)
+        self._warming: asyncio.Task[None] | None = None
+        # When the call's audio began, recognition connected and the first sound went
+        # out (monotonic seconds): how quickly the call was answered.
+        self.started_at: float | None = None
+        self.recognition_ready_at: float | None = None
+        self.first_audio_at: float | None = None
         self._active_tts_task: asyncio.Task[bool] | None = None
         self._turn_task: asyncio.Task[None] | None = None
         self._active_response_task: asyncio.Task[None] | None = None
@@ -229,22 +263,62 @@ class VoicePipeline:
         self.transcript_history: list[TranscriptionResult] = []
 
     async def start(self) -> None:
-        """Initializes STT stream and background transcription consumer."""
+        """Start listening and speaking without waiting for either connection.
+
+        Recognition and the voice connect in the background, so a greeting whose audio
+        is kept plays at once; the caller's first words wait for recognition, none lost.
+        A recognition that cannot connect fails the call on the next audio frame.
+        """
         self._running = True
+        self.started_at = monotonic()
         warm_up = getattr(self.tts, "warm_up", None)
-        language = self.conversation_state.language if self.conversation_state else None
         if warm_up is not None:
-            # The speech connection opens while recognition starts, not on the greeting.
-            warming = asyncio.create_task(warm_up(language=language))
-            self._stt_stream = await self.stt.create_stream(sample_rate=8000, encoding="linear16")
-            with suppress(Exception):
-                await warming
-        else:
-            self._stt_stream = await self.stt.create_stream(sample_rate=8000, encoding="linear16")
-        self._stt_task = asyncio.create_task(self._consume_transcripts())
+            language = self.conversation_state.language if self.conversation_state else None
+            self._warming = asyncio.create_task(self._warm(warm_up, language))
+        self._stt_task = asyncio.create_task(self._recognise())
         self._turn_task = asyncio.create_task(self._consume_turns())
         if self.on_silence is not None:
             self._silence_task = asyncio.create_task(self._watch_silence())
+
+    @staticmethod
+    async def _warm(
+        warm_up: Callable[..., Coroutine[Any, Any, None]], language: str | None
+    ) -> None:
+        with suppress(Exception):
+            await warm_up(language=language)
+
+    async def _recognise(self) -> None:
+        stream = await self.stt.create_stream(sample_rate=8000, encoding="linear16")
+        try:
+            # Nothing waits between the last early frame and taking the stream over, so
+            # no frame arrives in between and is missed.
+            while self._early_audio:
+                await stream.send_audio(self._early_audio.popleft())
+        finally:
+            self._stt_stream = stream
+        self.recognition_ready_at = monotonic()
+        await self._consume_transcripts()
+
+    async def _warmed(self, source: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        """Speech made only once the voice's connection is open (or has given up), so
+        the first sentence uses it instead of opening a second one."""
+        warming = self._warming
+        if warming is not None and not warming.done():
+            await asyncio.wait({warming}, timeout=WARM_UP_WAIT_SECONDS)
+        async for frame in source:
+            yield frame
+
+    def start_timings(self) -> dict[str, int]:
+        """Milliseconds from the call's audio beginning to recognition being ready and
+        to the first sound the caller heard; empty for what did not happen."""
+        if self.started_at is None:
+            return {}
+        marks = {"recognition_ms": self.recognition_ready_at, "first_audio_ms": self.first_audio_at}
+        return {
+            name: round((at - self.started_at) * 1000)
+            for name, at in marks.items()
+            if at is not None
+        }
 
     @property
     def _language(self) -> str:
@@ -342,7 +416,9 @@ class VoicePipeline:
         # Forward audio to active STT stream
         if self._stt_stream:
             await self._stt_stream.send_audio(pcm16)
-            self._last_audio_at = monotonic()
+        else:
+            self._early_audio.append(pcm16)
+        self._last_audio_at = monotonic()
 
     @property
     def _replying(self) -> bool:
@@ -538,18 +614,14 @@ class VoicePipeline:
 
         With `cache`, a phrase made on an earlier call is replayed instead of made again.
         """
-        language = self.conversation_state.language if self.conversation_state else None
         voice_id = voice_id or self.voice_id
-        voice = str(getattr(self.tts, "voice_key", self.tts.name)) + ":" + (voice_id or "")
-        if delivery != NEUTRAL:
-            # The same words said differently are different audio.
-            voice += ":" + delivery.name
-        # Said the way a person reads it; the transcript keeps the written form.
-        spoken = speakable(text, language)
-        if language in {None, "en", "hi-Latn"} and DEVANAGARI.search(text):
-            # Hindi script in an English or Hinglish call (a name, a phrase): read with
-            # Hindi pronunciation rather than spelled out by the English voice.
-            language = "hi"
+        voice, language, spoken = phrase_parts(
+            self.tts,
+            voice_id,
+            self.conversation_state.language if self.conversation_state else None,
+            text,
+            delivery,
+        )
         if cache and self.phrases is not None:
             audio = await self.phrases.get(voice, language or "", text)
             if audio:
@@ -559,10 +631,12 @@ class VoicePipeline:
             async def keep(made: bytes) -> None:
                 await phrases.put(voice, language or "", text, made)
 
-            source = ulaw_speech(self.tts, spoken, voice_id, language, delivery)
+            source = self._warmed(ulaw_speech(self.tts, spoken, voice_id, language, delivery))
             return Speech(text, source, keep, delivery)
         return Speech(
-            text, ulaw_speech(self.tts, spoken, voice_id, language, delivery), delivery=delivery
+            text,
+            self._warmed(ulaw_speech(self.tts, spoken, voice_id, language, delivery)),
+            delivery=delivery,
         )
 
     async def speak(
@@ -698,6 +772,8 @@ class VoicePipeline:
                     {"event": "media", "streamSid": self.stream_sid, "media": {"payload": payload}}
                 )
                 self.sent_frames += 1
+                if self.first_audio_at is None:
+                    self.first_audio_at = monotonic()
                 begins = max(self._play_clock, monotonic())
                 if speech.started_at is None:
                     speech.started_at = begins
@@ -746,6 +822,7 @@ class VoicePipeline:
                 self._resume_task,
                 self._silence_task,
                 self._hold_task,
+                self._warming,
             )
             if task is not None
         ]

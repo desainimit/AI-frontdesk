@@ -36,6 +36,7 @@ from app.integrations.resolver import TenantIntegrationResolver
 from app.messaging.recovery import answer_lost_texts
 from app.platform.connections import keep_platform_fresh, refresh_platform
 from app.voice.circuit import CircuitRegistry
+from app.voice.greeting_audio import greeting_warmer
 
 logger = logging.getLogger(__name__)
 ResourceFactory = Callable[[Settings], Dependency]
@@ -106,6 +107,8 @@ def create_app(
                 )
                 recovery = asyncio.create_task(answer_lost_texts(app.state.assistant))
                 stack.callback(recovery.cancel)
+                # Waiting greeting jobs stop before the database and Redis close.
+                stack.push_async_callback(greeting_warmer(app).close)
             logger.info("application_started")
             try:
                 yield

@@ -17,7 +17,7 @@ class Line:
     text: str
     # Kept in the transcript; "Hi Nimit!" is not, so the model does not greet again.
     record: bool = True
-    # The same on every call: made once, then replayed.
+    # The same on every call (or every call from one person): made once, then replayed.
     cache: bool = True
 
 
@@ -26,7 +26,7 @@ def opening(
 ) -> list[Line]:
     """`disclosure` ("I'm the clinic's AI assistant.") and `closed` go after the
     greeting and before its question."""
-    lines = [Line(hello, record=False, cache=False)] if hello else []
+    lines = [Line(hello, record=False)] if hello else []
     notices = [Line(text) for text in (disclosure, closed) if text]
     if not notices:
         return [*lines, Line(greeting)]

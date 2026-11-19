@@ -5,6 +5,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Any, Literal
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
@@ -86,11 +87,12 @@ from app.voice.factory import (
     tts_from_connection,
     validate_voices,
 )
-from app.voice.keyterms import clinic_directory
+from app.voice.keyterms import KnownCaller, clinic_directory
 from app.voice.metrics import VoiceMetrics
 from app.voice.opening import opening
 from app.voice.phrases import MemoryPhraseCache, PhraseCache
 from app.voice.pipeline import PhraseStore, VoicePipeline
+from app.voice.prepare import CallPrep, CallPreparations
 from app.voice.processors.interruption import InterruptionConfig
 from app.voice.receptionist import CallReceptionist
 from app.voice.stt.base import SpeechToTextProvider
@@ -121,6 +123,8 @@ E164 = r"\+[1-9][0-9]{7,14}"
 IDLE_SECONDS = 30
 MAX_CALL_SECONDS = 600
 CONVERSATION_TTL_SECONDS = 3600
+# How long the stream waits for what the webhook started reading; then it reads itself.
+PREPARATION_WAIT_SECONDS = 2.0
 
 
 @router.get("/api/v1/calls")
@@ -338,13 +342,18 @@ async def incoming(request: Request, database: DatabaseDependency) -> Response:
     if not re.fullmatch(r"\+[1-9][0-9]{7,14}", params.get("To", "")):
         raise HTTPException(400, "Invalid destination")
     caller = params.get("From", "")
+    caller_number = caller if re.fullmatch(r"\+[1-9][0-9]{7,14}", caller) else None
     context = await service.receive(
         params["To"],
         params["CallSid"],
         UUID(request.state.request_id),
         CallBinding(credentials.integration_id, credentials.version_id),
         # A withheld or malformed caller ID is simply not kept.
-        caller if re.fullmatch(r"\+[1-9][0-9]{7,14}", caller) else None,
+        caller_number,
+    )
+    # Read while the phone service opens the call's audio, about a second from now.
+    call_preparations(request.app).start(
+        context.call_id, lambda: prepare_call(request.app, service, context, caller_number)
     )
     return Response(
         twiml(request.app.state.settings, context, credentials),
@@ -711,15 +720,7 @@ async def caller_name(
     except (TimeoutError, SQLAlchemyError, ApplicationError):
         logger.warning("caller_name_unavailable", extra={"call_id": str(session.conversation_id)})
         return None
-    state.caller_name = name or ""
-    # A returning caller is answered in their language from the first word, when the
-    # clinic still offers it; their words can still change it.
-    if (
-        language
-        and known(language)
-        and family(language) in state.language_state.policy.enabled_languages
-    ):
-        state.language_state.establish(language, 0.9)
+    _take_name(state, name, language)
     return name
 
 
@@ -749,6 +750,95 @@ def phrase_cache(app: FastAPI, redis: object, tenant_id: UUID) -> PhraseStore:
     return app.state.phrase_cache
 
 
+def call_preparations(app: FastAPI) -> CallPreparations:
+    preparations = getattr(app.state, "call_preparations", None)
+    if not isinstance(preparations, CallPreparations):
+        preparations = app.state.call_preparations = CallPreparations()
+    return preparations
+
+
+async def prepare_call(
+    app: FastAPI, service: CallService, context: CallContext, caller_number: str | None
+) -> CallPrep:
+    """What the stream needs before its greeting: settings, the directory with the
+    caller's name, and the line dialled. The clinic's accounts are looked up too, so
+    the stream finds them already read."""
+    configuration = await service.settings(context)
+    resolver = tenant_resolver(app)
+
+    async def accounts() -> None:
+        if resolver is not None:
+            await asyncio.gather(
+                *(resolver.active(context.tenant_id, kind) for kind in ("stt", "tts", "llm")),
+                return_exceptions=True,
+            )
+
+    directory, line, _ = await asyncio.gather(
+        clinic_directory(service.sessions, context.tenant_id, configuration, caller_number),
+        _dialled_line(service, context),
+        accounts(),
+    )
+    return CallPrep(configuration, directory, line)
+
+
+async def read_call(
+    service: CallService, context: CallContext, caller_number: str | None
+) -> CallPrep:
+    """The same, read by the stream itself when nothing was prepared on this server."""
+    configuration = await service.settings(context)
+    directory, line = await asyncio.gather(
+        clinic_directory(service.sessions, context.tenant_id, configuration, caller_number),
+        _dialled_line(service, context),
+    )
+    return CallPrep(configuration, directory, line)
+
+
+def greet_known(receptionist: CallReceptionist, caller: KnownCaller | None) -> str | None:
+    """The first name of the one patient this number belongs to, read with the directory,
+    so the greeting says it without waiting for a lookup. Recognising them on the call
+    (which ties the call to their record) still happens, beside the greeting."""
+    session, state = receptionist.session, receptionist.state
+    if caller is None or not (session.contact and session.configuration.privacy.remember_callers):
+        return None
+    _take_name(state, caller.first_name, caller.language)
+    return caller.first_name
+
+
+def _take_name(state: ConversationState, name: str | None, language: str | None) -> None:
+    state.caller_name = name or ""
+    # A returning caller is answered in their language from the first word, when the
+    # clinic still offers it; their words can still change it.
+    if (
+        language
+        and known(language)
+        and family(language) in state.language_state.policy.enabled_languages
+    ):
+        state.language_state.establish(language, 0.9)
+
+
+async def recognise_quietly(identity: ContactIdentity, receptionist: CallReceptionist) -> None:
+    try:
+        async with asyncio.timeout(5):
+            await identity.recognise(receptionist.session, receptionist.state)
+    except (TimeoutError, SQLAlchemyError, ApplicationError):
+        logger.warning(
+            "caller_recognition_unavailable",
+            extra={"call_id": str(receptionist.session.conversation_id)},
+        )
+
+
+def start_timings(pipeline: "VoicePipeline | None", opened_at: float) -> dict[str, int]:
+    """Milliseconds from the call's audio beginning to its pipeline starting, recognition
+    being ready and the first sound; empty when the pipeline never started."""
+    if pipeline is None or pipeline.started_at is None:
+        return {}
+    setup = round((pipeline.started_at - opened_at) * 1000)
+    return {
+        "setup_ms": setup,
+        **{name: setup + ms for name, ms in pipeline.start_timings().items()},
+    }
+
+
 async def run_media(
     socket: WebSocket,
     service: CallService,
@@ -772,6 +862,8 @@ async def run_media(
     # Counts what this call sends to speech services; the tasks it starts share it.
     meter = start_metering()
     stream_sid = ""
+    opened_at = monotonic()
+    pipeline: VoicePipeline | None = None
     try:
         async with asyncio.timeout(10):
             connected = parse_message(await socket.receive_text())
@@ -801,18 +893,18 @@ async def run_media(
                 raise ValueError("Invalid stream binding")
             # A transfer nobody answered comes back as a second stream on the same call.
             resuming = start.get("customParameters", {}).get("resume") == "1"
-            caller_number = await (service.resume if resuming else service.start)(
-                candidate, stream_sid
+            opened_at = monotonic()
+            caller_number, prepared = await asyncio.gather(
+                (service.resume if resuming else service.start)(candidate, stream_sid),
+                call_preparations(socket.app).take(call_id, PREPARATION_WAIT_SECONDS),
             )
             context = candidate
         telemetry = socket.app.state.telemetry
         redis_dep = getattr(getattr(socket.app.state, "resources", None), "redis", None)
         resolver = tenant_resolver(socket.app)
-        configuration = await service.settings(context)
+        prepared = prepared or await read_call(service, context, caller_number)
+        configuration, directory = prepared.configuration, prepared.directory
         opened_while_open = configuration.is_open(datetime.now(UTC))
-        directory = await clinic_directory(
-            service.sessions, tenant_id, configuration, caller_number
-        )
         # English in India is recognised and spoken as Indian English, and so on.
         country = clinic_country(configuration.clinic.phone, configuration.clinic.timezone)
         providers = await resolve_call_providers(
@@ -902,7 +994,7 @@ async def run_media(
                 provider_call_id=sid,
                 contact=caller_number,
                 directory=directory.for_model,
-                line=_line_for_model(await _dialled_line(service, context)),
+                line=_line_for_model(prepared.line),
             ),
             state=initial_conv_state,
             store=conv_store,
@@ -953,7 +1045,14 @@ async def run_media(
                         voice_metrics.record_human_transfer("no_answer")
                         await pipeline.speak(handover_message(returned.language, "no_answer"))
                     else:
-                        name = await caller_name(receptionist, identity, history)
+                        name = greet_known(receptionist, directory.known)
+                        binding = (
+                            asyncio.create_task(recognise_quietly(identity, receptionist))
+                            if name
+                            else None
+                        )
+                        if binding is None:
+                            name = await caller_name(receptionist, identity, history)
                         language = initial_conv_state.language
                         # In a receptionist's order: a caller the clinic trusts by their
                         # number by name, the greeting, that the clinic is closed, and
@@ -971,6 +1070,8 @@ async def run_media(
                                 disclosure=configuration.receptionist.disclosure_in(language),
                             ),
                         )
+                        if binding is not None:
+                            await binding
                 except TTSError as error:
                     # Without a greeting the caller can still speak and be answered.
                     logger.warning(
@@ -1082,6 +1183,7 @@ async def run_media(
                             received,
                             sent,
                             post_call_input=post_call_input,
+                            start_timings=start_timings(pipeline, opened_at),
                         )
                     )
             except (SQLAlchemyError, TimeoutError, ApplicationError):

@@ -39,6 +39,12 @@ MAX_EXPECTED = 40
 
 
 @dataclass(frozen=True)
+class KnownCaller:
+    first_name: str
+    language: str | None
+
+
+@dataclass(frozen=True)
 class ClinicDirectory:
     clinic: str
     providers: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
@@ -47,6 +53,9 @@ class ClinicDirectory:
     # For recognition only: the caller's own names on file, then others expected soon.
     callers: list[str] = field(default_factory=list[str])
     expected: list[str] = field(default_factory=list[str])
+    # The one patient this number belongs to, read with the rest so the greeting can
+    # say their name without a lookup of its own; None for a shared or unknown number.
+    known: KnownCaller | None = None
 
     @property
     def keyterms(self) -> tuple[str, ...]:
@@ -89,20 +98,25 @@ def spellings(names: list[str]) -> list[str]:
 
 async def expected_callers(
     sessions: async_sessionmaker[AsyncSession], tenant_id: UUID, caller_number: str | None
-) -> tuple[list[str], list[str]]:
-    """The names on the calling number, and those of patients with an appointment soon."""
+) -> tuple[list[str], list[str], KnownCaller | None]:
+    """The names on the calling number, those of patients with an appointment soon, and
+    the one patient the number belongs to (as recognition of the caller decides it)."""
     try:
         async with sessions.begin() as session:
             await set_tenant_scope(session, tenant_id)
-            callers = (
-                await session.scalars(
-                    select(Patient.display_name)
+            on_number: list[tuple[str, str | None, UUID | None]] = []
+            if caller_number:
+                rows = await session.execute(
+                    select(Patient.display_name, Patient.language, Patient.contact_patient_id)
                     .where(Patient.tenant_id == tenant_id, Patient.phone == caller_number)
                     .limit(5)
                 )
-                if caller_number
-                else ()
-            )
+                on_number = [(name, spoken, contact) for name, spoken, contact in rows.tuples()]
+            callers = [name for name, _, _ in on_number]
+            # A child or parent booked under this number is not the caller.
+            own = [(name, spoken) for name, spoken, contact in on_number if contact is None]
+            words = own[0][0].split() if len(own) == 1 else []
+            known = KnownCaller(words[0], own[0][1]) if words else None
             now = datetime.now(UTC)
             expected = await session.scalars(
                 select(Patient.display_name)
@@ -120,11 +134,11 @@ async def expected_callers(
                 .order_by(Appointment.starts_at)
                 .limit(MAX_EXPECTED)
             )
-            return list(callers), list(dict.fromkeys(expected))
+            return callers, list(dict.fromkeys(expected)), known
     except Exception:
         # Optional: recognition still works, only less well on names.
         logger.warning("expected_callers_unavailable", extra={"tenant_id": str(tenant_id)})
-        return [], []
+        return [], [], None
 
 
 async def clinic_directory(
@@ -133,7 +147,7 @@ async def clinic_directory(
     configuration: ClinicConfiguration,
     caller_number: str | None = None,
 ) -> ClinicDirectory:
-    callers, expected = await expected_callers(sessions, tenant_id, caller_number)
+    callers, expected, known = await expected_callers(sessions, tenant_id, caller_number)
     try:
         async with sessions.begin() as session:
             await set_tenant_scope(session, tenant_id)
@@ -165,9 +179,12 @@ async def clinic_directory(
                 list(locations),
                 callers,
                 expected,
+                known,
             )
     except Exception:
         # Optional: the model can still look them up, and recognition still works,
         # only less well on names.
         logger.warning("clinic_directory_unavailable", extra={"tenant_id": str(tenant_id)})
-        return ClinicDirectory(configuration.clinic.name, callers=callers, expected=expected)
+        return ClinicDirectory(
+            configuration.clinic.name, callers=callers, expected=expected, known=known
+        )

@@ -7,11 +7,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     UniqueConstraint,
     false,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.domain import TenantRecord
@@ -145,3 +147,9 @@ class Call(TenantRecord):
     received_frames: Mapped[int] = mapped_column(default=0)
     sent_frames: Mapped[int] = mapped_column(default=0)
     end_reason: Mapped[str | None] = mapped_column(String(40))
+    # From the call's audio beginning to the first sound the caller heard, and the
+    # steps in between ("setup_ms", "recognition_ms", "first_audio_ms").
+    answer_ms: Mapped[int | None] = mapped_column(Integer)
+    start_timings: Mapped[dict[str, int]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )

@@ -283,6 +283,7 @@ class CallService:
         sent: int = 0,
         *,
         post_call_input: PostCallInput | None = None,
+        start_timings: dict[str, int] | None = None,
     ) -> None:
         if status not in {"completed", "disconnected", "failed"}:
             raise ValueError("Invalid terminal status")
@@ -293,6 +294,10 @@ class CallService:
             # Callback and socket cleanup may race; preserve the first terminal outcome.
             call.received_frames = max(call.received_frames, received)
             call.sent_frames = max(call.sent_frames, sent)
+            if start_timings and call.answer_ms is None:
+                # The first stream's answer; a stream resumed after a transfer is not it.
+                call.start_timings = start_timings
+                call.answer_ms = start_timings.get("first_audio_ms")
             if post_call_input is not None:
                 await session.execute(
                     insert(CallTranscript)

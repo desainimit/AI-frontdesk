@@ -44,6 +44,28 @@ is wrong. Written for someone who has not seen the code.
    sync a Google Cloud OAuth app and a Microsoft Entra app. Register
    `https://<website address>/api/calendar/callback` as the redirect address of both.
 
+### Where to run it: how fast a call is answered
+
+Every call's audio travels between the phone service and this server, and every
+reply between this server and the speech and AI services. The distance is heard as
+silence after the caller says something, and before the greeting.
+
+- Run the API in the same region as the clinics' callers and as the phone service's
+  media servers: for clinics in India, a server in Mumbai or Singapore, not in the US
+  or Europe. One region per server; clinics far apart get a server each.
+- Keep the database and Redis in the same region (same data centre) as the API.
+- Never put a tunnel (ngrok, Cloudflare Tunnel) in front of the phone address in
+  production; it adds a round trip to every audio frame.
+- Twilio's own delay, from answering its webhook to the call's audio arriving, is
+  about one second and is not in our hands. The server uses it: the clinic's
+  settings, doctors and the caller's name are read while Twilio connects.
+- Each call keeps how long it took to be answered (`calls.answer_ms`, from the
+  audio arriving to the greeting's first sound, and `calls.start_timings` for the
+  steps between). Analytics shows the daily average as "Calls answered in". On a
+  well-placed server it is under a second for a greeting heard before; the first
+  call after the greeting or voice changes is slower only if the greeting could not
+  be made in advance (`greeting_audio_failed` in the logs).
+
 ## First start
 
 ```sh
@@ -124,6 +146,7 @@ Uploaded documents live in the bucket; turn on its versioning.
   | Knowledge documents, call reports | Any has waited more than 10 minutes. |
   | Calendar sync | Appointments are not reaching calendars, or a calendar has not been read for 30 minutes. |
   | The receptionist | More than one reply in ten failed in the last hour; or the first words take more than 2.5 seconds (warning). |
+  | Answering calls | Calls answered in more than 1.5 seconds on average for a day (warning): look at where the server runs, then at `call_preparation_late` in the logs. |
   | Text messages from patients | Any has waited more than 2 minutes for a reply. |
 
 - **Logs** are one JSON object per line. Alert on `"level": "ERROR"`; the worker writes

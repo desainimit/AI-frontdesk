@@ -26,6 +26,7 @@ from app.rbac.service import RoleService
 from app.settings.schemas import SettingsChangePage, SettingsSection, SettingsView
 from app.settings.service import SettingsService
 from app.tenants.getting_started import GettingStarted, GettingStartedService
+from app.voice.greeting_audio import GREETING_SECTIONS, greeting_warmer
 from app.voice.voices import VoiceOption, list_voices, uses_own_voice_account, voice_key
 
 router = APIRouter(prefix="/api/v1", tags=["settings"])
@@ -45,9 +46,13 @@ async def save_settings(
     database: DatabaseDependency,
 ) -> SettingsView:
     """Save one section. It takes effect at once; calls already in progress are not changed."""
-    return await SettingsService(database.session_factory, request.app.state.settings).save(
+    saved = await SettingsService(database.session_factory, request.app.state.settings).save(
         context, section, value
     )
+    if section in GREETING_SECTIONS:
+        # The next caller hears the new greeting without waiting for it to be made.
+        greeting_warmer(request.app).schedule(request.app, context.tenant_id)
+    return saved
 
 
 @router.get("/settings/voices")

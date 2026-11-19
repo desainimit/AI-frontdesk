@@ -36,7 +36,11 @@ class PhraseCache:
         try:
             # A slow cache must never hold up the greeting; the phrase is made instead.
             async with asyncio.timeout(self._timeout):
-                value: object = await self._client.get(self._key(voice, language, text))
+                # Reading a phrase keeps it another week: a clinic that takes calls never
+                # has its greeting made again.
+                value: object = await self._client.getex(
+                    self._key(voice, language, text), ex=TTL_SECONDS
+                )
         except (RedisError, OSError, TimeoutError):
             return None
         if not isinstance(value, str):

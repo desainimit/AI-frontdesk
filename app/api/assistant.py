@@ -242,6 +242,8 @@ class DailyUsage(BaseModel):
     cost_usd: float = 0.0
     # Of input_tokens, those read from the provider's cache at a lower price.
     cached_tokens: int = 0
+    # Calls: from the call's audio beginning to the first sound of the greeting, averaged.
+    answered_ms: int | None = None
 
 
 @router.get("/calls/{call_id}/turns")
@@ -312,6 +314,25 @@ async def assistant_usage(
             .group_by(day)
             .order_by(day)
         )
+        call_day = cast(Call.started_at, Date)
+        answered = {
+            row[0]: int(row[1])
+            for row in await session.execute(
+                select(call_day, func.avg(Call.answer_ms))
+                .where(
+                    Call.tenant_id == context.tenant_id,
+                    Call.answer_ms.is_not(None),
+                    Call.started_at >= datetime.combine(start, time.min, UTC),
+                    Call.started_at < datetime.combine(end + timedelta(days=1), time.min, UTC),
+                )
+                .group_by(call_day)
+            )
+            if row[1] is not None
+        }
+        days: list[tuple[Any, ...]] = [tuple(row) for row in rows]
+        for missing in sorted(set(answered) - {row[0] for row in days}):
+            days.append((missing, 0, 0, 0, None, 0, 0, None, 0, 0))
+        days.sort(key=lambda row: row[0])
         return [
             DailyUsage(
                 day=row[0],
@@ -324,8 +345,9 @@ async def assistant_usage(
                 failed=row[6],
                 cost_usd=round(float(row[8]), 4),
                 cached_tokens=int(row[9]),
+                answered_ms=answered.get(row[0]),
             )
-            for row in rows
+            for row in days
         ]
 
 
