@@ -40,7 +40,8 @@ jobs:
         with:
           version: "0.12.19"
           enable-cache: true
-      - run: uv sync --locked
+      # The knowledge extra (document reading) too: the type check and its tests need it.
+      - run: uv sync --locked --all-extras
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked pyright

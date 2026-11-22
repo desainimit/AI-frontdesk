@@ -50,14 +50,22 @@ class PhraseCache:
         except (binascii.Error, ValueError):
             return None
 
-    async def put(self, voice: str, language: str, text: str, audio: bytes) -> None:
+    async def put(
+        self,
+        voice: str,
+        language: str,
+        text: str,
+        audio: bytes,
+        *,
+        keep_seconds: int | None = None,
+    ) -> None:
         if not audio or len(audio) > MAX_BYTES:
             return
         try:
             await self._client.set(
                 self._key(voice, language, text),
                 base64.b64encode(audio).decode("ascii"),
-                ex=TTL_SECONDS,
+                ex=keep_seconds or TTL_SECONDS,
             )
         except (RedisError, OSError, TimeoutError):
             logger.warning("phrase_cache_write_failed")
@@ -72,6 +80,14 @@ class MemoryPhraseCache:
     async def get(self, voice: str, language: str, text: str) -> bytes | None:
         return self._items.get((voice, language, text.strip()))
 
-    async def put(self, voice: str, language: str, text: str, audio: bytes) -> None:
+    async def put(
+        self,
+        voice: str,
+        language: str,
+        text: str,
+        audio: bytes,
+        *,
+        keep_seconds: int | None = None,
+    ) -> None:
         if audio and len(audio) <= MAX_BYTES:
             self._items[(voice, language, text.strip())] = audio

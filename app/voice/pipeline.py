@@ -63,7 +63,15 @@ SENTENCE_ENDS = (".", "?", "!", "।", "?")
 
 class PhraseStore(Protocol):
     async def get(self, voice: str, language: str, text: str) -> bytes | None: ...
-    async def put(self, voice: str, language: str, text: str, audio: bytes) -> None: ...
+    async def put(
+        self,
+        voice: str,
+        language: str,
+        text: str,
+        audio: bytes,
+        *,
+        keep_seconds: int | None = None,
+    ) -> None: ...
 
 
 def phrase_parts(
@@ -609,6 +617,7 @@ class VoicePipeline:
         *,
         cache: bool = False,
         delivery: Delivery = NEUTRAL,
+        keep_seconds: int | None = None,
     ) -> Speech:
         """Start making the audio for `text` now; play it later with `play`.
 
@@ -629,7 +638,7 @@ class VoicePipeline:
             phrases = self.phrases
 
             async def keep(made: bytes) -> None:
-                await phrases.put(voice, language or "", text, made)
+                await phrases.put(voice, language or "", text, made, keep_seconds=keep_seconds)
 
             source = self._warmed(ulaw_speech(self.tts, spoken, voice_id, language, delivery))
             return Speech(text, source, keep, delivery)
@@ -681,7 +690,10 @@ class VoicePipeline:
         a noise cut the greeting after a second and the caller never heard who answered.
         """
         lines = [line for line in lines if line.text.strip()]
-        speeches = [await self.prepare(line.text, cache=line.cache) for line in lines]
+        speeches = [
+            await self.prepare(line.text, cache=line.cache, keep_seconds=line.keep_seconds)
+            for line in lines
+        ]
         self._protected = protect_first
         try:
             for index, (line, speech) in enumerate(zip(lines, speeches, strict=True)):

@@ -363,9 +363,12 @@ async def release_number(
 
 
 @router.get("/health")
-async def system_health(context: PlatformIdentity, database: DatabaseDependency) -> SystemHealth:
-    """Whether the product is working: the worker, its queues, the receptionist."""
-    return await SystemHealthService(database.session_factory).read(context)
+async def system_health(
+    request: Request, context: PlatformIdentity, database: DatabaseDependency
+) -> SystemHealth:
+    """Whether the product is working: the worker, its queues, the receptionist, Redis."""
+    redis = getattr(getattr(request.app.state, "resources", None), "redis", None)
+    return await SystemHealthService(database.session_factory).read(context, redis)
 
 
 @router.get("/checklist")

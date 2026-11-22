@@ -11,7 +11,7 @@ ones to alert on; see docs/runbook.md.
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -284,11 +284,41 @@ def ai_key_item(state: object) -> HealthItem | None:
     return None
 
 
+async def redis_memory_item(redis: object) -> HealthItem | None:
+    """How full Redis is. It holds live calls and keeps nothing it can drop: once full,
+    new calls cannot be answered. The greeting audio kept there grows with callers."""
+    client = getattr(redis, "client", None)
+    if client is None:
+        return None
+    title = "Live call memory (Redis)"
+    try:
+        info = cast(dict[str, Any], await client.info("memory"))
+    except Exception:
+        return HealthItem(
+            key="redis",
+            title=title,
+            status="problem",
+            detail="Redis cannot be reached. Calls cannot be answered without it.",
+        )
+    used, limit = int(info.get("used_memory") or 0), int(info.get("maxmemory") or 0)
+    megabytes = used / 1_000_000
+    if not limit:
+        return HealthItem(
+            key="redis", title=title, status="ok", detail=f"{megabytes:.0f} MB in use, no limit."
+        )
+    share = used / limit
+    status: Level = "problem" if share >= 0.9 else "warning" if share >= 0.7 else "ok"
+    detail = f"{share:.0%} full ({megabytes:.0f} of {limit / 1_000_000:.0f} MB)."
+    if status != "ok":
+        detail += " Raise its memory limit before it fills: once full, new calls fail."
+    return HealthItem(key="redis", title=title, status=status, detail=detail)
+
+
 class SystemHealthService:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = sessions
 
-    async def read(self, context: PlatformContext) -> SystemHealth:
+    async def read(self, context: PlatformContext, redis: object = None) -> SystemHealth:
         require_platform_permission(context, PlatformPermission.TENANT_READ)
         now = datetime.now(UTC)
         async with self._sessions.begin() as session:
@@ -358,6 +388,8 @@ class SystemHealthService:
                 else f"{total} replies in the last hour, {failed} failed.",
             )
         items.append(receptionist)
+        if (memory := await redis_memory_item(redis)) is not None:
+            items.append(memory)
         items.append(
             HealthItem(
                 key="texts",

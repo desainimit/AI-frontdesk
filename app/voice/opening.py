@@ -19,6 +19,13 @@ class Line:
     record: bool = True
     # The same on every call (or every call from one person): made once, then replayed.
     cache: bool = True
+    # How long it is kept unheard; None: the cache's usual week.
+    keep_seconds: int | None = None
+
+
+# A caller's own "Hi Nimit!": kept a day (a week again each time it is played), so
+# callers who ring once do not fill the cache the live calls also need.
+NAME_KEEP_SECONDS = 24 * 3600
 
 
 def opening(
@@ -26,7 +33,7 @@ def opening(
 ) -> list[Line]:
     """`disclosure` ("I'm the clinic's AI assistant.") and `closed` go after the
     greeting and before its question."""
-    lines = [Line(hello, record=False)] if hello else []
+    lines = [Line(hello, record=False, keep_seconds=NAME_KEEP_SECONDS)] if hello else []
     notices = [Line(text) for text in (disclosure, closed) if text]
     if not notices:
         return [*lines, Line(greeting)]

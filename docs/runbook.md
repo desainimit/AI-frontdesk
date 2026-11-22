@@ -126,7 +126,9 @@ Two things have to be backed up, and kept apart from each other:
 
   The second command restores into a separate, empty database and checks that it is
   complete and that row-level security came back with it. Do it at least once a
-  quarter: a backup nobody has restored is not a backup.
+  quarter: a backup nobody has restored is not a backup. (The target's name must start
+  with `frontdesk_restore_test_`.) Drill on 22 Nov 2026 against the development data:
+  backup 3.6 s (1 MB), restore and checks 8.5 s. Drop the restored database afterwards.
 - **The keys** in `.env`, above all `SECRET_ENCRYPTION_KEYS`.
 
 Uploaded documents live in the bucket; turn on its versioning.
@@ -147,6 +149,8 @@ Uploaded documents live in the bucket; turn on its versioning.
   | Calendar sync | Appointments are not reaching calendars, or a calendar has not been read for 30 minutes. |
   | The receptionist | More than one reply in ten failed in the last hour; or the first words take more than 2.5 seconds (warning). |
   | Answering calls | Calls answered in more than 1.5 seconds on average for a day (warning): look at where the server runs, then at `call_preparation_late` in the logs. |
+  | Platform AI key | The AI account refuses the platform's key (problem): checked by the worker every ten minutes. |
+  | Live call memory (Redis) | 70% full (warning), 90% (problem). Nothing is evicted, so once it is full new calls fail. |
   | Text messages from patients | Any has waited more than 2 minutes for a reply. |
 
 - **Logs** are one JSON object per line. Alert on `"level": "ERROR"`; the worker writes
@@ -155,6 +159,21 @@ Uploaded documents live in the bucket; turn on its versioning.
   reply could not be given. Logs never contain what was said, a prompt, a key or a
   provider's response.
 - With `OTEL_EXPORTER_OTLP_ENDPOINT` set, traces and metrics go to your collector.
+- **Alerts worth setting** on the logs (each is one JSON line with a fixed `event`):
+
+  | Event | Level | Means |
+  | --- | --- | --- |
+  | `call_pipeline_failed`, `call_integration_unavailable` | ERROR | A call could not be answered; a ticket "A call could not be answered" was opened. |
+  | `platform_ai_key_rejected` | ERROR | The platform's AI key is refused: save a working one. |
+  | `queues_running_late` | ERROR | Messages, reminders, documents or reports are waiting too long. |
+  | `assistant_turn_unavailable` | WARNING | A reply could not be given (more than a few an hour: look at the AI account). |
+  | `call_preparation_late` | WARNING | A call's setup was not ready when its audio arrived (database slow). |
+  | `greeting_audio_failed` | WARNING | A changed greeting could not be made in advance; the next call makes it. |
+  | `knowledge_lookup_slow` | WARNING | The word lookup before a reply took over a quarter of a second. |
+
+- `model_request_shape` (DEBUG only) marks each message sent to the AI model with a
+  keyed hash, nothing readable: comparing two turns shows where the provider's cache
+  stops matching. Turn it on for one test call with `LOG_LEVEL=DEBUG`.
 
 ## When something is wrong
 
@@ -228,8 +247,30 @@ Run these against the version you are about to deploy:
    first words of a reply take no more than 2.5 seconds as a median.
 3. **One real call and one real text** to a test clinic: book an appointment on each,
    check the confirmation arrives and the appointment appears in the provider's calendar.
+   On the call also check: the greeting starts within about a second (Analytics,
+   "Calls answered in"); asking for a time ("at 5") offers the nearest free times; a
+   clinic question ("is there parking?") is answered from the clinic's documents; and
+   switching to Hindi or Gujarati mid-call carries on without a second greeting.
+4. **Clinic knowledge search** (well under a cent; needs a clinic with the Sunrise
+   sample documents read by the provider's embedding model):
+
+   ```sh
+   EVAL_PROVIDER=openrouter EVAL_API_KEY=... KNOWLEDGE_CLINIC="Sunrise Clinic" \
+       python -m tests.evals.knowledge
+   ```
+
+   It passes when four in five of its 33 questions (English, Hindi, Gujarati) find the
+   right document.
 
 ## Limits to know
+
+- **Calls per API process: plan for 50.** Measured on 22 Nov 2026 with stand-in speech
+  services: 50 calls at once used 16% of one CPU core for their audio and the event
+  loop ran at most 38 ms late; 100 calls used 36% and ran up to 97 ms late (audio is
+  sent 0.4 s ahead, so callers heard nothing). Real calls also wait on the model and
+  the database, so above about 50, run a second API container. Each call's early setup
+  and the greeting jobs are per process; anything that matters across processes (call
+  state, greeting audio, rate limits) is in Redis or the database.
 
 - One API process holds a call from start to end; a stop waits up to five minutes for
   calls in progress, then ends them.
