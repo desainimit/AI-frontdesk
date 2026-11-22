@@ -7,10 +7,11 @@ what the turn cost. The channel decides what to do with each: speak it, send it,
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Literal, Protocol
+from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -48,6 +49,7 @@ from app.conversation.promises import claims_a_booking, promises_a_lookup, settl
 from app.conversation.redaction import redact_verification_secrets
 from app.conversation.state import ConversationState, SafetyDecision
 from app.core.errors import ApplicationError
+from app.knowledge.digest import ClinicKnowledge
 from app.safety import handover
 from app.safety.engine import SafetyEngine
 from app.safety.handover_messages import handover_message
@@ -60,6 +62,10 @@ UNREMEMBERED_TOOLS = frozenset({"identify_patient", "confirm_identity", "registe
 MAX_STEPS = 4
 MAX_TOOL_CALLS = 6
 TURN_SECONDS = 25.0
+# The quick document lookup before a reply never holds it up for longer than this.
+LOOKUP_SECONDS = 0.25
+KnowledgeLookup = Callable[[UUID, str], Awaitable[list[dict[str, str]]]]
+
 # How long the first words wait for the model's safety reading of what was said. None:
 # the reply starts at once, and an alarm raised later cuts in (see `Say.urgent`).
 SAFETY_WAIT_SECONDS = 0.0
@@ -251,8 +257,12 @@ class Engine:
         consent: ConsentReader | None = None,
         *,
         meter: UsageMeter | None = None,
+        lookup: KnowledgeLookup | None = None,
     ) -> None:
         self.model = model
+        # Clinic documents sharing the person's words, read before each reply when the
+        # clinic's documents are too long for the instructions.
+        self.lookup = lookup
         self.registry = registry
         self.flow = flow
         self.safety = safety
@@ -364,7 +374,7 @@ class Engine:
                 semantic = asyncio.create_task(self.safety.semantic_check(state, words))
             turns: list[Turn] = history(state, words)
             specs = self.registry.specs(session)
-            system, context = prompt_parts(session, state)
+            system, context = prompt_parts(session, state, await self._documents(session, words))
             # The notes go in front of their latest words, wherever later steps add turns.
             latest = len(turns) - 1
             conversation = str(session.conversation_id)
@@ -525,6 +535,19 @@ class Engine:
         finally:
             if semantic is not None and not semantic.done():
                 semantic.cancel()
+
+    async def _documents(self, session: Session, words: str) -> list[dict[str, str]]:
+        knowledge = session.knowledge
+        if self.lookup is None or not isinstance(knowledge, ClinicKnowledge):
+            return []
+        if not knowledge.searched:
+            return []
+        try:
+            async with asyncio.timeout(LOOKUP_SECONDS):
+                return await self.lookup(session.tenant_id, words)
+        except TimeoutError:
+            logger.warning("knowledge_lookup_slow")
+            return []
 
     async def _know_the_caller(self, session: Session, state: ConversationState) -> None:
         """A number that belongs to one patient identifies them; then their name and,

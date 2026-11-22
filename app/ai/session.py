@@ -7,6 +7,7 @@ from uuid import UUID
 from app.auth.context import ActorType, RequestContext
 from app.calls.service import CallContext
 from app.conversation.state import CallStatus, ConversationState, SafetyDecision
+from app.knowledge.digest import ClinicKnowledge
 from app.settings.schemas import ClinicConfiguration
 
 Channel = Literal["voice", "sms", "test"]
@@ -33,6 +34,9 @@ class Session:
     directory: dict[str, Any] | None = None
     # Whose line the call came in on (a provider's or a location's), when not the clinic's.
     line: dict[str, str] | None = None
+    # The clinic's published documents: whole when they fit the instructions, or that
+    # they are searched. None when not read (the search tool is then offered as before).
+    knowledge: ClinicKnowledge | None = None
 
     @property
     def call(self) -> CallContext:

@@ -20,6 +20,7 @@ from app.conversation.state import ConversationState, SafetyDecision
 from app.core.database.rls import set_tenant_scope, verify_runtime_role
 from app.core.database.unit_of_work import enter_tenant_scope
 from app.messaging.models import Conversation
+from app.messaging.service import with_clinic
 from app.settings.store import load_settings
 
 # What each tool is called on screen.
@@ -128,7 +129,9 @@ class TestChat:
         self, prepared: Prepared, message: str
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         """The turn as named events for the browser."""
-        session, state = prepared.session, prepared.state
+        state = prepared.state
+        # What a call or a text is given: the directory and the clinic's documents.
+        session = await with_clinic(self._runtime.sessions, prepared.session)
         yield "start", {"conversation_id": str(session.conversation_id)}
         ConversationStateManager.process_caller_utterance(state, message)
         reply: list[str] = []

@@ -3,6 +3,7 @@ platform's, with the safeguards around it."""
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -14,6 +15,7 @@ from app.ai.llm.gateway import ModelGateway, TurnLimits, breaker_for
 from app.ai.tools.toolbox import build_tools
 from app.core.settings import Settings
 from app.integrations.resolver import IntegrationUnavailableError, TenantIntegrationResolver
+from app.knowledge.digest import quick_lookup
 from app.safety.classifier import LLMSafetyClassifier
 from app.safety.engine import SafetyEngine
 from app.voice.circuit import CircuitRegistry
@@ -89,6 +91,7 @@ class AssistantRuntime:
             ),
             identity,
             meter=models.meter,
+            lookup=partial(quick_lookup, self.sessions),
         )
 
     async def ensure_model(self, tenant_id: UUID) -> None:

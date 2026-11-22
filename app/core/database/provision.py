@@ -162,7 +162,8 @@ async def provision_runtime_role(settings: Settings) -> None:
                 f"GRANT SELECT, INSERT ON {knowledge_tables} TO {quoted_role}"
             )
             await connection.exec_driver_sql(
-                f"GRANT UPDATE (name, source_type, status, active_version, updated_at) "
+                "GRANT UPDATE (name, source_type, status, active_version, auto_approve, "
+                f"updated_at) "
                 f"ON documents TO {quoted_role}"
             )
             domain_tables = "locations, providers, patients, appointments"

@@ -242,8 +242,11 @@ def build_tools(
         ),
         Tool(
             "get_knowledge",
-            "Find facts the clinic has published (services, prices, policies, directions). "
-            "Never for live availability, appointments or patient details.",
+            "Search the clinic's published documents (services, prices, policies, "
+            "directions, how to prepare). Write the question in English, whole and with its "
+            'key words ("What does a consultation with Dr. Shah cost?"), even when the '
+            "person speaks another language. Never for live availability, appointments or "
+            "patient details.",
             KnowledgeQuery,
             knowledge,
         ),

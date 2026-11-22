@@ -85,6 +85,10 @@ async def provision_worker(settings: Settings) -> None:
             await connection.exec_driver_sql(
                 f"GRANT UPDATE (status, error_code, updated_at) ON document_versions TO {quoted}"
             )
+            # A document the clinic chose to use once read is approved by the worker.
+            await connection.exec_driver_sql(
+                f"GRANT UPDATE (status, updated_at) ON documents TO {quoted}"
+            )
             await connection.exec_driver_sql(
                 f"GRANT SELECT, UPDATE ON workflow_intents TO {quoted}"
             )

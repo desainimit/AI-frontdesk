@@ -15,6 +15,7 @@ from time import monotonic
 from uuid import UUID
 
 from app.calls.numbers import Line
+from app.knowledge.digest import ClinicKnowledge
 from app.settings.schemas import ClinicConfiguration
 from app.voice.keyterms import ClinicDirectory
 
@@ -30,6 +31,7 @@ class CallPrep:
     configuration: ClinicConfiguration
     directory: ClinicDirectory
     line: Line
+    knowledge: ClinicKnowledge
 
 
 class CallPreparations:

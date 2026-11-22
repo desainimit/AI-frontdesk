@@ -4,9 +4,10 @@ staff member who takes a thread over.
 Replies go out through the same queue as every other message to a patient.
 """
 
+import asyncio
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -28,6 +29,7 @@ from app.conversation.state import ConversationState, SafetyDecision
 from app.core.database.rls import set_tenant_scope, verify_runtime_role
 from app.core.database.unit_of_work import enter_tenant_scope
 from app.core.errors import ApplicationError, NotFoundError
+from app.knowledge.digest import clinic_knowledge
 from app.languages import all_packs
 from app.messaging.models import Conversation, ConversationMessage
 from app.notifications.models import OutboundMessage
@@ -37,6 +39,7 @@ from app.settings.store import load_settings
 from app.tenants.models import Tenant
 from app.tickets.service import open_ticket
 from app.users.models import User
+from app.voice.keyterms import clinic_directory
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +201,16 @@ class InboundTexts:
             return Received(conversation.id, answer)
 
 
+async def with_clinic(sessions: async_sessionmaker[AsyncSession], session: Session) -> Session:
+    """The thread's session with what a call is given as it starts: the clinic's doctors
+    and services with their ids, and its published documents."""
+    directory, knowledge = await asyncio.gather(
+        clinic_directory(sessions, session.tenant_id, session.configuration),
+        clinic_knowledge(sessions, session.tenant_id),
+    )
+    return replace(session, directory=directory.for_model, knowledge=knowledge)
+
+
 class TextAssistant:
     """Answers what is waiting in a thread, one turn at a time per thread."""
 
@@ -211,6 +224,7 @@ class TextAssistant:
         if claim is None:
             return False
         session, state, said, last_at = claim
+        session = await with_clinic(self._sessions, session)
         reply: list[str] = []
         handoff: Handoff | None = None
         done: Done | None = None

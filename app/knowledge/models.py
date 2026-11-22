@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
+    Boolean,
+    Computed,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -14,9 +16,10 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.base import Base
@@ -35,6 +38,10 @@ class Document(IdentityMixin, TimestampMixin, Base):
     source_type: Mapped[str] = mapped_column(String(20), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
     active_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # The clinic chose to use it as soon as it is read, without approving it first.
+    auto_approve: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
 
 class DocumentVersion(IdentityMixin, TimestampMixin, Base):
@@ -75,6 +82,7 @@ class DocumentChunk(IdentityMixin, TimestampMixin, Base):
         ),
         UniqueConstraint("tenant_id", "document_version_id", "ordinal"),
         Index("ix_document_chunks_tenant", "tenant_id"),
+        Index("ix_document_chunks_search", "search", postgresql_using="gin"),
         Index(
             "ix_document_chunks_embedding",
             "embedding",
@@ -97,6 +105,15 @@ class DocumentChunk(IdentityMixin, TimestampMixin, Base):
     embedding_model: Mapped[str] = mapped_column(String(100), nullable=False, server_default="")
     checksum: Mapped[str] = mapped_column(String(64), nullable=False)
     source_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    # Its words, for word search beside the meaning search; made by the database.
+    search: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "to_tsvector('simple'::regconfig, coalesce(section, '') || ' ' || "
+            "coalesce(subsection, '') || ' ' || text)",
+            persisted=True,
+        ),
+    )
 
 
 class KnowledgeJob(IdentityMixin, Base):

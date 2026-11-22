@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.database.rls import set_tenant_scope
 from app.events.store import verify_worker_role
 from app.knowledge.embeddings import Embedder, MeteredEmbedder, OwnedEmbedder
-from app.knowledge.models import DocumentChunk, DocumentVersion, KnowledgeJob
+from app.knowledge.models import Document, DocumentChunk, DocumentVersion, KnowledgeJob
 from app.knowledge.parsing import ParsedChunk, parse_document
 from app.knowledge.storage import ObjectStorage
 from app.voice.usage import record_usage
@@ -83,17 +83,18 @@ class KnowledgeWorker:
             )
             return ClaimedJob(job.id, job.tenant_id, job.document_version_id, token, job.attempts)
 
-    async def _source(self, job: ClaimedJob) -> tuple[str, bytes]:
+    async def _source(self, job: ClaimedJob) -> tuple[str, str, bytes]:
         async with self.sessions.begin() as session:
             await set_tenant_scope(session, job.tenant_id)
             version = await session.get(DocumentVersion, job.version_id)
             if version is None or version.tenant_id != job.tenant_id:
                 raise ValueError("Version unavailable")
             key, name, checksum = version.storage_key, version.name, version.checksum
+            kind = version.source_type
         body = await self.storage.get(key)
         if sha256(body).hexdigest() != checksum or len(body) > 25_000_000:
             raise ValueError("Stored document failed validation")
-        return name, body
+        return name, kind, body
 
     async def _save(
         self,
@@ -143,6 +144,15 @@ class KnowledgeWorker:
                 )
             version.status = "ready"
             version.error_code = None
+            document = await session.get(Document, version.document_id)
+            if (
+                document is not None
+                and document.auto_approve
+                and document.status == "draft"
+                and document.active_version == version.version
+            ):
+                # The clinic chose to use it as soon as it was read.
+                document.status = "approved"
             lease.status = "delivered"
             lease.lease_token = None
             lease.lease_until = None
@@ -184,8 +194,8 @@ class KnowledgeWorker:
             return False
         try:
             async with asyncio.timeout(LEASE_SECONDS - 30):
-                name, body = await self._source(job)
-                chunks = await asyncio.to_thread(parse_document, name, body)
+                name, kind, body = await self._source(job)
+                chunks = await asyncio.to_thread(parse_document, name, body, kind)
                 vectors: list[list[float]] = []
                 # Resolved at execution, for this job's tenant only: a revoked or
                 # disconnected connection fails the job instead of borrowing a key.
@@ -199,8 +209,13 @@ class KnowledgeWorker:
                         vectors.extend(
                             await embedder.embed(
                                 [
+                                    # The document's name says what it is about
+                                    # ("Fees"), which a chunk's own text often does not.
                                     "\n".join(
-                                        filter(None, (chunk.section, chunk.subsection, chunk.text))
+                                        filter(
+                                            None,
+                                            (name, chunk.section, chunk.subsection, chunk.text),
+                                        )
                                     )
                                     for chunk in group
                                 ]

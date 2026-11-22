@@ -5,6 +5,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from time import monotonic
 from typing import Any, Literal
 from urllib.parse import parse_qsl
@@ -64,6 +65,7 @@ from app.integrations.resolver import (
     ResolvedIntegration,
     TenantIntegrationResolver,
 )
+from app.knowledge.digest import clinic_knowledge, quick_lookup
 from app.languages import family, known
 from app.languages import language as registry_language
 from app.messaging.recovery import answer_soon
@@ -773,12 +775,13 @@ async def prepare_call(
                 return_exceptions=True,
             )
 
-    directory, line, _ = await asyncio.gather(
+    directory, line, knowledge, _ = await asyncio.gather(
         clinic_directory(service.sessions, context.tenant_id, configuration, caller_number),
         _dialled_line(service, context),
+        clinic_knowledge(service.sessions, context.tenant_id),
         accounts(),
     )
-    return CallPrep(configuration, directory, line)
+    return CallPrep(configuration, directory, line, knowledge)
 
 
 async def read_call(
@@ -786,11 +789,12 @@ async def read_call(
 ) -> CallPrep:
     """The same, read by the stream itself when nothing was prepared on this server."""
     configuration = await service.settings(context)
-    directory, line = await asyncio.gather(
+    directory, line, knowledge = await asyncio.gather(
         clinic_directory(service.sessions, context.tenant_id, configuration, caller_number),
         _dialled_line(service, context),
+        clinic_knowledge(service.sessions, context.tenant_id),
     )
-    return CallPrep(configuration, directory, line)
+    return CallPrep(configuration, directory, line, knowledge)
 
 
 def greet_known(receptionist: CallReceptionist, caller: KnownCaller | None) -> str | None:
@@ -981,6 +985,7 @@ async def run_media(
             history,
             ConsentReader(models.quick),
             meter=models.meter,
+            lookup=partial(quick_lookup, service.sessions),
         )
         receptionist = CallReceptionist(
             engine=engine,
@@ -995,6 +1000,7 @@ async def run_media(
                 contact=caller_number,
                 directory=directory.for_model,
                 line=_line_for_model(prepared.line),
+                knowledge=prepared.knowledge,
             ),
             state=initial_conv_state,
             store=conv_store,

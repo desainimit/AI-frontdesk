@@ -11,6 +11,7 @@ from app.ai.llm.base import ToolCall, ToolSpec
 from app.ai.llm.schema import wire_schema
 from app.ai.session import AssistantAuthorizationError, Session
 from app.conversation.state import ConversationState
+from app.knowledge.digest import ClinicKnowledge
 
 # The directory lists at most this many of each; a longer list is cut, so still a lookup.
 from app.voice.keyterms import MAX_LISTED
@@ -55,6 +56,10 @@ class ToolRegistry:
 
     def specs(self, session: Session) -> tuple[ToolSpec, ...]:
         listed = listed_in_prompt(session.directory)
+        knowledge = session.knowledge
+        if isinstance(knowledge, ClinicKnowledge) and not knowledge.searched:
+            # The documents are all in the instructions already, or there are none.
+            listed |= {"get_knowledge"}
         return tuple(
             ToolSpec(tool.name, tool.description, wire_schema(tool.schema.model_json_schema()))
             for tool in self._tools.values()
