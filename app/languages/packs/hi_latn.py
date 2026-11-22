@@ -33,6 +33,8 @@ PACK = LanguagePack(
         "new_slot_unavailable": "Naya slot available nahi hai. Kripya doosra time chunein.",
         "book_offer": "Toh {time}, {provider} ke saath. Kya main book kar doon?",
         "book_offer_for": "Toh {time}, {provider} ke saath, {name} ke liye. Kya main book kar doon?",
+        "times_two": "{provider} ke paas {first} ya {second} ka time hai. Kaunsa theek rahega?",
+        "times_one": "{provider} ke paas {first} ka time hai. Kya yeh theek rahega?",
         "cancel_offer": "Bas confirm kar loon: {time} wali {provider} ki appointment cancel kar doon?",
         "move_offer": "Toh {old} se badalkar {new} kar doon, {provider} ke saath. Theek hai?",
         "confirm": "{offer}",

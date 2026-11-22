@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import logging
 import re
 from collections.abc import Callable
@@ -855,6 +856,8 @@ async def run_media(
     # The account that authenticated this stream: the tenant's own, or the platform's.
     account = credentials or TwilioCredentials.from_settings(settings)
     owned: tuple[LLMProvider, ...] = ()
+    # Opens the model's connection while the call is set up.
+    warming: asyncio.Task[None] | None = None
     caller_number: str | None = None
     context: CallContext | None = None
     receptionist: CallReceptionist | None = None
@@ -920,6 +923,9 @@ async def run_media(
         meter.recognition_paid_by = "clinic" if providers.stt_connection else "platform"
         meter.voice_paid_by = "clinic" if providers.own_voice else "platform"
         owned, llm = models.owned, models.reply
+        warm = getattr(llm, "warm", None)
+        if inspect.iscoroutinefunction(warm):
+            warming = asyncio.create_task(warm())
         tts = providers.tts
         conv_store = socket.app.state.conversation_store or build_conversation_store(
             settings, redis_dep
@@ -1158,6 +1164,8 @@ async def run_media(
             },
         )
     finally:
+        if warming is not None and not warming.done():
+            warming.cancel()
         for model in owned:
             with suppress(Exception):
                 await model.close()

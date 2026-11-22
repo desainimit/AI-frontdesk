@@ -19,6 +19,8 @@ PACK = LanguagePack(
         "new_slot_unavailable": "Ah, that new time's gone. Want to pick another one?",
         "book_offer": "Okay, so that's {provider} {time}. Shall I book it for you?",
         "book_offer_for": "Okay, so that's {provider} {time}, for {name}. Shall I book it?",
+        "times_two": "{provider} is free {first}, or {second}. Which would suit you?",
+        "times_one": "{provider} is free {first}. Would that work for you?",
         "cancel_offer": "Just to check: you'd like to cancel your appointment {time} with {provider}?",
         "move_offer": "So that's {provider} {new}, instead of {old}. Is that okay?",
         "confirm": "{offer}",

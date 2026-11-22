@@ -33,6 +33,8 @@ PACK = LanguagePack(
         "new_slot_unavailable": "O novo horário não está disponível. Escolha outro.",
         "book_offer": "Então seria {time} com {provider}. Posso agendar?",
         "book_offer_for": "Então seria {time} com {provider}, para {name}. Posso agendar?",
+        "times_two": "{provider} tem horário {first} ou {second}. Qual fica melhor para você?",
+        "times_one": "{provider} tem horário {first}. Pode ser?",
         "cancel_offer": "Só para confirmar: cancelo sua consulta {time} com {provider}?",
         "move_offer": "Então mudo de {old} para {new} com {provider}. Tudo bem?",
         "confirm": "{offer}",

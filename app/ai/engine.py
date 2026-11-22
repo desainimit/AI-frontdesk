@@ -505,6 +505,13 @@ class Engine:
                         yield say(spoken_by_server)
                         yield done("confirmation")
                         return
+                    offered = str(result.get("offer") or "")
+                    if offered and len(calls) == 1:
+                        # Free times, said by the server: the model's second answer
+                        # would only read them out, a second and a half later.
+                        yield say(offered)
+                        yield done("answered")
+                        return
                     if call.name == "get_knowledge" and result.get("status") == "not_found":
                         configured = session.configuration
                         yield say(

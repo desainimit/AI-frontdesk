@@ -13,6 +13,7 @@ import httpx
 from google.genai import Client, types
 from pydantic import SecretStr
 
+from app.ai.llm.connections import shared_client
 from app.core.settings import Settings
 
 if TYPE_CHECKING:
@@ -103,7 +104,9 @@ class OpenRouterEmbedder:
         if not api_key.get_secret_value():
             raise ValueError("Embedding credentials are not configured")
         self._key = api_key
-        self._http = http_client or httpx.AsyncClient(timeout=10.0)
+        shared = None if http_client is not None else shared_client(10.0)
+        self._owns_http = http_client is None and shared is None
+        self._http = http_client or shared or httpx.AsyncClient(timeout=10.0)
         # Input tokens of the last request, as OpenRouter reports them.
         self.last_tokens: int | None = None
 
@@ -138,7 +141,8 @@ class OpenRouterEmbedder:
         return vectors
 
     async def close(self) -> None:
-        await self._http.aclose()
+        if self._owns_http:
+            await self._http.aclose()
 
 
 class MeteredEmbedder:

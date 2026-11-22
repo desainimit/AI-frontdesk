@@ -29,6 +29,7 @@ from app.ai.llm.base import (
     UsageMeter,
     UserTurn,
 )
+from app.ai.llm.connections import own_client
 from app.ai.llm.models import profile
 from app.ai.llm.schema import wire_schema
 
@@ -129,7 +130,7 @@ class GeminiLLMProvider:
             raise LLMCredentialsError("LLM credentials are not configured")
         # An explicit httpx client keeps one transport in every environment and lets
         # the adapter own its timeout. The SDK does not retry unless told to.
-        self._http = http_client or httpx.AsyncClient(timeout=timeout_seconds)
+        self._http = http_client or own_client(timeout_seconds)
         self._client = Client(
             api_key=api_key.get_secret_value(),
             http_options=types.HttpOptions(

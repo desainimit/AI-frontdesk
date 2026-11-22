@@ -212,6 +212,21 @@ class Outcome(BaseModel):
     say: str = ""
     next: str = ""
     items: list[dict[str, Any]] = Field(default_factory=lambda: list[dict[str, Any]]())
+    # Free times as the server says them; said at once when this was the only lookup,
+    # saving the caller the model's second answer (about a second and a half).
+    offer: str = ""
+
+
+def times_offer(session: Session, language: str, doctor: object, times: list[str]) -> str:
+    """One doctor's nearest free times, said by the server on a call: two at most, the
+    closest first. Empty for a text (the model's reply can say more there) or when the
+    doctor's name is not known."""
+    name = str(doctor or "").strip()
+    if session.channel != "voice" or not name or not times:
+        return ""
+    if len(times) == 1:
+        return spoken(language, "times_one", provider=name, first=times[0])
+    return spoken(language, "times_two", provider=name, first=times[0], second=times[1])
 
 
 @dataclass(frozen=True)
@@ -466,7 +481,17 @@ class AppointmentFlow:
         ]
         state.active_flow_state.offered_slots = items
         state.active_flow_state.transition(FlowStep.OFFERING_SLOTS)
-        return Outcome(status="available" if items else "no_availability", items=items)
+        offer = (
+            times_offer(
+                session,
+                state.language,
+                items[0]["doctor"],
+                [str(item["when"]) for item in items[:2]],
+            )
+            if items
+            else ""
+        )
+        return Outcome(status="available" if items else "no_availability", items=items, offer=offer)
 
     async def _ask_visit_type_first(
         self, session: Session, state: ConversationState
@@ -614,8 +639,17 @@ class AppointmentFlow:
                 status="no_availability", next="offer_other_days_or_a_message_for_the_team"
             )
         if len(offered) == 1:
+            only = offered[0]
             return Outcome(
-                status="available", next="offer_their_times_and_say_which_doctor", items=items
+                status="available",
+                next="offer_their_times_and_say_which_doctor",
+                items=items,
+                offer=times_offer(
+                    session,
+                    state.language,
+                    only["doctor"],
+                    [str(time["when"]) for time in only["free"][:2]],
+                ),
             )
         return Outcome(
             status="doctors_available",

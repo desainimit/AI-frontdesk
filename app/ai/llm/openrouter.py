@@ -1,7 +1,12 @@
 """OpenRouter adapter. One request per call; nothing is retried or stored here."""
 
+import hashlib
+import hmac
 import json
+import logging
+import secrets
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from typing import Any, cast
 
 import httpx
@@ -29,10 +34,14 @@ from app.ai.llm.base import (
     UsageMeter,
     UserTurn,
 )
+from app.ai.llm.connections import own_client, shared_client
 from app.ai.llm.models import Effort, ModelProfile, profile
 from app.ai.llm.schema import wire_schema
 
+logger = logging.getLogger(__name__)
+
 CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+KEY_URL = "https://openrouter.ai/api/v1/key"
 DEFAULT_MODEL = "google/gemini-3.8-flash"
 CACHED = {"type": "ephemeral"}
 
@@ -70,6 +79,38 @@ def _system(request: ChatRequest, caching: str) -> list[dict[str, Any]]:
     if caching == "explicit":
         fixed["cache_control"] = CACHED
     return [{"role": "system", "content": [fixed]}]
+
+
+# Keyed with a secret made when the process starts: the marks can be compared within
+# one run, never turned back into what was said.
+_SHAPE_KEY = secrets.token_bytes(32)
+
+
+def _mark(value: object) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
+    return hmac.new(_SHAPE_KEY, raw, hashlib.sha256).hexdigest()[:6]
+
+
+def log_shape(body: dict[str, Any]) -> None:
+    """One mark per message and one for the tools, in the order sent, at debug level.
+
+    The provider caches the longest beginning a request shares with an earlier one; on
+    the 18 Nov calls only the instructions and tools (~7.6k tokens) were, never the
+    conversation before the latest words. Two requests' marks show where they part.
+    """
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
+    logger.debug(
+        "model_request_shape",
+        extra={
+            "session": str(body.get("session_id") or "")[:12],
+            "tools": _mark(body.get("tools") or []),
+            "messages": ",".join(
+                f"{message.get('role', '?')[:1]}{_mark(message)}"
+                for message in cast(list[dict[str, Any]], body.get("messages") or [])
+            ),
+        },
+    )
 
 
 def _messages(request: ChatRequest, model: str, caching: str) -> list[dict[str, Any]]:
@@ -153,7 +194,10 @@ class OpenRouterLLMProvider:
         if not api_key.get_secret_value():
             raise LLMCredentialsError("LLM credentials are not configured")
         self._key = api_key
-        self._http = http_client or httpx.AsyncClient(timeout=timeout_seconds)
+        # The process's pool, kept open between replies; a client given is the caller's.
+        shared = None if http_client is not None else shared_client(timeout_seconds)
+        self._owns_http = http_client is None and shared is None
+        self._http = http_client or shared or own_client(timeout_seconds)
         self.model = model or DEFAULT_MODEL
         self._profile = profile(self.model)
         self._max_output_tokens = max_output_tokens
@@ -203,6 +247,7 @@ class OpenRouterLLMProvider:
                 }
                 for tool in request.tools
             ]
+        log_shape(body)
         text: list[str] = []
         calls: dict[int, dict[str, str]] = {}
         reasoning: list[Any] = []
@@ -331,8 +376,15 @@ class OpenRouterLLMProvider:
         except (ValidationError, ValueError):
             raise LLMInvalidResponseError("LLM returned no valid structured response") from None
 
+    async def warm(self) -> None:
+        """Open the connection while the call is set up, so the first reply does not
+        wait for it. Reads the key's own details: nothing is generated or billed."""
+        with suppress(httpx.HTTPError):
+            await self._http.get(KEY_URL, headers=self._headers(), timeout=3.0)
+
     async def close(self) -> None:
-        await self._http.aclose()
+        if self._owns_http:
+            await self._http.aclose()
 
 
 def _arguments(raw: str) -> dict[str, Any] | None:
