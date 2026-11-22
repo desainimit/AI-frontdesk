@@ -7,6 +7,7 @@ what the turn cost. The channel decides what to do with each: speak it, send it,
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from time import perf_counter
@@ -78,8 +79,32 @@ KEEP_PROMISE = (
 # Not the caller: the server asking for a reply in the call's language.
 RIGHT_LANGUAGE = (
     "(Server note, not the caller.) That reply was not in {language}, the language of "
-    "this call. Give your reply again, in {language} only."
+    "this call. Give your reply again, in {language} only, carrying on from where the "
+    "conversation is: they have been greeted already, so do not greet them again."
 )
+# A sentence that only says hello (and perhaps welcomes them to the clinic), in any of
+# the call languages. After a language switch the model sometimes started over with
+# one ("नमस्ते! ...", 17 Nov call): once the person has been greeted it is not said.
+_GREETING = re.compile(
+    r"^\W*(hello|hi|hey|good (morning|afternoon|evening)|namaste|namaskar|kem cho|"
+    # Not followed by more of a word; \b fails after a Hindi or Gujarati vowel sign.
+    r"नमस्ते|नमस्कार|प्रणाम|નમસ્તે|નમસ્કાર|કેમ છો)(?![\wऀ-ൿ])",
+    re.IGNORECASE,
+)
+_WELCOME = re.compile(r"welcome|swagat|स्वागत|સ્વાગત", re.IGNORECASE)
+
+
+def greets_again(state: ConversationState, said: list[str], line: str) -> bool:
+    """A reply's first sentence that only greets, when the person has been greeted.
+    Short: a longer sentence that starts with "hi" says more, and is kept."""
+    if said or not state.last_agent_response:
+        return False
+    words = line.split()
+    if len(words) > 8 or "?" in line:
+        return False
+    return bool(_GREETING.search(line)) or (len(words) <= 6 and bool(_WELCOME.search(line)))
+
+
 # Not the caller: the server, when a reply spoke of an offered time as settled.
 BOOK_IT = (
     "(Server note, not the caller.) You spoke of {time} as settled, but nothing is booked "
@@ -405,7 +430,8 @@ class Engine:
                                 yield done("safety")
                                 return
                             for line in gate.feed(sentence):
-                                yield say(line)
+                                if not greets_again(state, said, line):
+                                    yield say(line)
                         if gate.wrong:
                             break
                 except LLMInvalidResponseError:
@@ -433,7 +459,8 @@ class Engine:
                         return
                     ready = gate.finish(splitter.finish(cut_off=completed.finish == "length"))
                     for line in ready:
-                        yield say(line)
+                        if not greets_again(state, said, line):
+                            yield say(line)
                 if gate.wrong or completed is None:
                     # Nothing of it was said; asked for again in the call's language, once.
                     relanguaged = True

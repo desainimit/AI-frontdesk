@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -38,6 +38,24 @@ class CallView(BaseModel):
     received_frames: int
     sent_frames: int
     end_reason: str | None
+
+
+# A call whose audio has not arrived by then is refused it (start): it never connected.
+STREAM_WAIT = timedelta(minutes=5)
+# Longer than any call may last (calls.max_duration_minutes is at most 60): a call still
+# "active" after this lost its server and was never closed.
+LONGEST_CALL = timedelta(minutes=65)
+
+
+def settled(view: CallView, now: datetime) -> CallView:
+    """A call that cannot still be ringing or going on is shown as ended, so it does not
+    sit among the live calls for ever (a caller who hung up while it rang, when the phone
+    service's notice never reached us; a server that stopped mid-call)."""
+    if view.status == "received" and now - view.created_at > STREAM_WAIT:
+        return view.model_copy(update={"status": "disconnected", "end_reason": "never_connected"})
+    if view.status == "active" and now - (view.started_at or view.created_at) > LONGEST_CALL:
+        return view.model_copy(update={"status": "disconnected", "end_reason": "lost"})
+    return view
 
 
 @dataclass(frozen=True)
@@ -86,6 +104,10 @@ def audit(session: AsyncSession, context: CallContext, action: str) -> None:
             call_id=context.call_id,
         )
     )
+
+
+# What the phone service's stream notice says when it ends a call first.
+STREAM_NOTICES = frozenset({"stream_stopped", "stream_error"})
 
 
 class CallService:
@@ -174,7 +196,7 @@ class CallService:
                 call.phone_number_id != phone.id
                 or call.integration_id != pinned.integration_id
                 or call.status != "received"
-                or datetime.now(UTC) - call.created_at > timedelta(minutes=5)
+                or datetime.now(UTC) - call.created_at > STREAM_WAIT
             ):
                 raise ConflictError("Call is no longer awaiting a stream")
             return CallContext(call.tenant_id, call.id, sid, request_id)
@@ -227,7 +249,7 @@ class CallService:
                 call.status != "received"
                 or phone is None
                 or not phone.is_active
-                or datetime.now(UTC) - call.created_at > timedelta(minutes=5)
+                or datetime.now(UTC) - call.created_at > STREAM_WAIT
             ):
                 raise AuthorizationError()
             call.status = "active"
@@ -284,7 +306,12 @@ class CallService:
         *,
         post_call_input: PostCallInput | None = None,
         start_timings: dict[str, int] | None = None,
+        from_stream: bool = False,
     ) -> None:
+        """End the call. The first ending stands, except that the call's own stream handler
+        (`from_stream`) replaces the phone service's stream notice: that notice often
+        arrives first and knows only that the audio stopped, not why (on the dev data, 26
+        of 55 calls lost "receptionist_ended" or "human_transfer" to it)."""
         if status not in {"completed", "disconnected", "failed"}:
             raise ValueError("Invalid terminal status")
         async with self.sessions.begin() as session:
@@ -317,6 +344,10 @@ class CallService:
                 call.ended_at = datetime.now(UTC)
                 audit(session, context, "call_ended")
                 add_intent(session, context.tenant_id, "post_call", call.id)
+            elif from_stream and call.end_reason in STREAM_NOTICES:
+                # When it ended stays; how and why it ended is the stream's to say.
+                call.status = status
+                call.end_reason = reason
 
     async def provider_status(
         self,
@@ -387,7 +418,22 @@ class CallService:
             query = select(Call).where(Call.tenant_id == context.tenant_id)
             if call_id is not None:
                 query = query.where(Call.id == call_id)
-            if status is not None:
+            now = datetime.now(UTC)
+            ringing = (Call.status == "received") & (Call.created_at > now - STREAM_WAIT)
+            going = (Call.status == "active") & (
+                func.coalesce(Call.started_at, Call.created_at) > now - LONGEST_CALL
+            )
+            if status == "received":
+                query = query.where(ringing)
+            elif status == "active":
+                query = query.where(going)
+            elif status == "disconnected":
+                # Including those shown as ended because they cannot still be going on.
+                query = query.where(
+                    (Call.status == "disconnected")
+                    | ((Call.status.in_(("received", "active"))) & ~ringing & ~going)
+                )
+            elif status is not None:
                 query = query.where(Call.status == status)
             if created_from is not None:
                 query = query.where(Call.created_at >= created_from)
@@ -396,7 +442,7 @@ class CallService:
             rows = await session.scalars(
                 query.order_by(Call.created_at.desc(), Call.id).limit(limit).offset(offset)
             )
-            result = [CallView.model_validate(row) for row in rows]
+            result = [settled(CallView.model_validate(row), now) for row in rows]
             session.add(
                 AuditEvent(
                     tenant_id=context.tenant_id,

@@ -76,8 +76,7 @@ class ClinicDirectory:
     @property
     def for_model(self) -> dict[str, Any]:
         """Doctors and services with their ids, so the model can book without a lookup.
-        A clinic with several locations has them listed too: which doctor works where is
-        then still a lookup (list_providers)."""
+        A clinic with several locations has them listed too, and each doctor's own."""
         listed: dict[str, Any] = {"doctors": self.providers, "services": self.services}
         if len(self.locations) > 1:
             listed["locations"] = self.locations
@@ -152,7 +151,12 @@ async def clinic_directory(
         async with sessions.begin() as session:
             await set_tenant_scope(session, tenant_id)
             providers = await session.execute(
-                select(Provider.id, Provider.display_name, Provider.specialty)
+                select(Provider.id, Provider.display_name, Provider.specialty, Location.name)
+                .join(
+                    Location,
+                    (Location.tenant_id == Provider.tenant_id)
+                    & (Location.id == Provider.location_id),
+                )
                 .where(Provider.tenant_id == tenant_id, Provider.is_active.is_(True))
                 .order_by(Provider.display_name)
                 .limit(MAX_LISTED)
@@ -163,20 +167,30 @@ async def clinic_directory(
                 .order_by(Service.name)
                 .limit(MAX_LISTED)
             )
-            locations = await session.scalars(
-                select(Location.name).where(Location.tenant_id == tenant_id).limit(10)
+            locations = list(
+                await session.scalars(
+                    select(Location.name).where(Location.tenant_id == tenant_id).limit(10)
+                )
             )
+            # Where each doctor works, when there is more than one place: the caller
+            # hears it with the times, without a lookup of its own.
+            several = len(locations) > 1
             return ClinicDirectory(
                 configuration.clinic.name,
                 [
-                    {"id": str(row.id), "name": row.display_name, "specialty": row.specialty or ""}
+                    {
+                        "id": str(row[0]),
+                        "name": row[1],
+                        "specialty": row[2] or "",
+                        **({"location": row[3]} if several else {}),
+                    }
                     for row in providers
                 ],
                 [
                     {"id": str(row.id), "name": row.name, "minutes": row.duration_minutes}
                     for row in services
                 ],
-                list(locations),
+                locations,
                 callers,
                 expected,
                 known,

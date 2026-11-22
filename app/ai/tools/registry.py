@@ -19,8 +19,7 @@ from app.voice.keyterms import MAX_LISTED
 
 def listed_in_prompt(directory: dict[str, Any] | None) -> frozenset[str]:
     """The lookups the prompt answers already: the doctors and services it lists with their
-    ids, when the lists are whole. A doctor's location is not listed, so a clinic with
-    several locations keeps list_providers."""
+    ids, when the lists are whole. With several locations each doctor's is listed too."""
     if not directory:
         return frozenset()
     doctors = cast(list[Any], directory.get("doctors") or [])
@@ -28,7 +27,11 @@ def listed_in_prompt(directory: dict[str, Any] | None) -> frozenset[str]:
     tools: set[str] = set()
     if services and len(services) < MAX_LISTED:
         tools.add("list_services")
-    if doctors and len(doctors) < MAX_LISTED and not directory.get("locations"):
+    located = not directory.get("locations") or all(
+        isinstance(doctor, dict) and cast(dict[str, Any], doctor).get("location")
+        for doctor in doctors
+    )
+    if doctors and len(doctors) < MAX_LISTED and located:
         tools.add("list_providers")
     return frozenset(tools)
 

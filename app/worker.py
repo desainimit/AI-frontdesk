@@ -38,7 +38,12 @@ from app.knowledge.worker import KnowledgeWorker
 from app.maintenance.retention import sweep_transcripts
 from app.notifications.delivery import MessageDelivery
 from app.platform.connections import REFRESH_SECONDS, refresh_platform
-from app.platform.health import WORKER_EVERY_SECONDS, record_worker_status
+from app.platform.health import (
+    AI_KEY_EVERY_SECONDS,
+    WORKER_EVERY_SECONDS,
+    PlatformKeyCheck,
+    record_worker_status,
+)
 from app.platform.reconcile import NumberRental, UsageReconciler
 from app.workflows.activities import WorkflowActivities
 from app.workflows.runner import JobRunner
@@ -144,8 +149,17 @@ async def build_queues(settings: Settings, stack: AsyncExitStack) -> list[Queue]
     queues.append(
         Queue("number_rental", NumberRental(sessions, settings, resolver).charge_one, 3600)
     )
+    # Whether the platform's AI key still works, before a caller finds out it does not.
+    key_check = PlatformKeyCheck(settings)
+    queues.append(Queue("ai_key", key_check.run, AI_KEY_EVERY_SECONDS))
     # What these queues look like, written down for the platform's health page.
-    queues.append(Queue("health", lambda: record_worker_status(sessions), WORKER_EVERY_SECONDS))
+    queues.append(
+        Queue(
+            "health",
+            lambda: record_worker_status(sessions, lambda: {"ai_key": key_check.state}),
+            WORKER_EVERY_SECONDS,
+        )
+    )
     return queues
 
 

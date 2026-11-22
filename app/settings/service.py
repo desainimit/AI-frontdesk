@@ -4,7 +4,7 @@ A save takes effect at once. The receptionist reads the settings when a call sta
 so a call already in progress finishes with the wording it started with.
 """
 
-from typing import cast
+from typing import Any, cast
 
 from pydantic import JsonValue, ValidationError
 from sqlalchemy import select, update
@@ -19,6 +19,7 @@ from app.core.database.unit_of_work import enter_tenant_scope
 from app.core.errors import NotFoundError, ValidationFailedError
 from app.core.settings import Settings
 from app.integrations.resolver import TenantIntegrationResolver
+from app.platform.voices import allowed_ids
 from app.settings.models import SettingsChange, TenantSettings
 from app.settings.schemas import (
     SECTION_MODELS,
@@ -73,6 +74,21 @@ class SettingsService:
                 raise NotFoundError()
             return self._view(row)
 
+    @staticmethod
+    async def _allowed_voice(
+        session: AsyncSession, before: dict[str, Any], saved: dict[str, Any]
+    ) -> None:
+        """On the platform's voice account a clinic picks from the voices administrators
+        allowed (none listed: any). A voice kept from before the list is not refused."""
+        voice = str(saved.get("voice_id") or "")
+        if not voice or voice == str(before.get("voice_id") or ""):
+            return
+        allowed = await allowed_ids(session)
+        if allowed and voice not in allowed:
+            raise ValidationFailedError(
+                [("voice_id", "Choose one of the voices offered for your clinic.")]
+            )
+
     async def save(
         self, context: RequestContext, section: SettingsSection, value: JsonValue
     ) -> SettingsView:
@@ -114,6 +130,12 @@ class SettingsService:
                         validate_voices(self._settings, policy, stt, tts)
                     except VoiceLanguageError as failure:
                         raise ValidationFailedError(failure.issues) from None
+            if (
+                section is SettingsSection.RECEPTIONIST
+                and self._settings is not None
+                and tts is None
+            ):
+                await self._allowed_voice(session, row.document[section.value], saved)
             before = cast(JsonValue, row.document[section.value])
             changes = field_changes(before, cast(JsonValue, saved))
             if not changes:

@@ -27,6 +27,7 @@ from app.appointments.commands import (
     SlotQuery,
     VisitType,
 )
+from app.appointments.schemas import Slot
 from app.appointments.service import AppointmentService
 from app.calendar_sync.service import CalendarService
 from app.calls.access import CallPatientAccess, IdentifyPatient, normalize_access_code
@@ -128,6 +129,38 @@ class AvailabilityInput(ToolInput):
     )
     starts_at: AwareDatetime
     ends_at: AwareDatetime
+    around: AwareDatetime | None = Field(
+        default=None,
+        description="The time they asked for, when they named one ('at 5'): the free "
+        "times closest to it come first, before or after.",
+    )
+
+
+# Times looked at on each side of the one they asked for, whatever range was asked.
+AROUND = timedelta(hours=2)
+
+
+def around_query(command: AvailabilityInput) -> SlotQuery:
+    """The range asked, widened around the time they named so the nearest free time on
+    either side is seen: asked for 5 with a range ending at 5, 5:30 was never found and
+    4:30 was offered as the nearest (17 Nov call)."""
+    if command.around is None:
+        return SlotQuery(starts_at=command.starts_at, ends_at=command.ends_at)
+    return SlotQuery(
+        starts_at=min(command.starts_at, command.around - AROUND),
+        ends_at=max(command.ends_at, command.around + AROUND),
+    )
+
+
+def closest_first(slots: list[Slot], around: datetime | None) -> list[Slot]:
+    """Nearest to the time asked first; of two as near, the later one (asked for 5,
+    5:30 before 4:30). Without a time asked, as they come (soonest first)."""
+    if around is None:
+        return slots
+    return sorted(
+        slots,
+        key=lambda slot: (abs((slot.starts_at - around).total_seconds()), slot.starts_at < around),
+    )
 
 
 class BookInput(ToolInput):
@@ -411,10 +444,13 @@ class AppointmentFlow:
         kept = self._keep_their_doctor(session, state, provider_id)
         if kept is not None:
             return kept
-        query = SlotQuery(starts_at=command.starts_at, ends_at=command.ends_at)
+        query = around_query(command)
         state.active_flow_state.transition(FlowStep.CHECKING_AVAILABILITY)
-        slots = await self.availability.slots(
-            session.request(state), provider_id, query, command.service_id
+        slots = closest_first(
+            await self.availability.slots(
+                session.request(state), provider_id, query, command.service_id
+            ),
+            command.around,
         )
         timezone = session.configuration.clinic.timezone
         items = [
@@ -527,7 +563,7 @@ class AppointmentFlow:
         # The doctor they saw last is always looked at.
         pool.sort(key=lambda doctor: str(doctor["id"]) != last)
         compared = pool[:COMPARED_DOCTORS]
-        query = SlotQuery(starts_at=command.starts_at, ends_at=command.ends_at)
+        query = around_query(command)
         state.active_flow_state.transition(FlowStep.CHECKING_AVAILABILITY)
         found = await self.availability.slots_for_each(
             session.request(state),
@@ -539,13 +575,16 @@ class AppointmentFlow:
         free: list[dict[str, Any]] = []
         for doctor in compared:
             provider_id = str(doctor["id"])
-            slots = found.get(UUID(provider_id), [])[:TIMES_PER_DOCTOR]
+            slots = closest_first(found.get(UUID(provider_id), []), command.around)
+            slots = slots[:TIMES_PER_DOCTOR]
             if not slots:
                 continue
             item: dict[str, Any] = {
                 "provider_id": provider_id,
                 "doctor": doctor.get("name"),
                 "for": doctor.get("specialty") or None,
+                # Which of the clinic's places, when it has more than one.
+                "where": doctor.get("location") or None,
                 "free": [
                     {
                         "when": said(session, slot.starts_at, timezone, state.language),

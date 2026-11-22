@@ -9,8 +9,9 @@ ones to alert on; see docs/runbook.md.
 """
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -22,12 +23,19 @@ from app.identity.sessions import platform_scope
 from app.platform.models import PlatformStatus
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 
+if TYPE_CHECKING:
+    from app.core.settings import Settings
+    from app.integrations.verifiers import ProviderVerifier
+
 logger = logging.getLogger(__name__)
 
 Level = Literal["ok", "warning", "problem"]
 WORKER_EVERY_SECONDS = 60
 # The worker writes every minute; three missed writes mean it is not running.
 WORKER_SILENT_AFTER = timedelta(minutes=3)
+# How often the worker asks the AI account whether the platform's key still works.
+AI_KEY_EVERY_SECONDS = 600
+AiKey = Literal["unknown", "ok", "rejected", "unreachable", "not_set"]
 
 QUEUES = text("""
 SELECT
@@ -92,11 +100,56 @@ class SystemHealth(BaseModel):
     checked_at: datetime
 
 
-async def record_worker_status(sessions: async_sessionmaker[AsyncSession]) -> bool:
-    """Write down what the worker's queues look like. Runs in the worker, once a minute."""
+class PlatformKeyCheck:
+    """Whether the platform's AI key still works, asked of the AI account itself.
+
+    A refused key used to be found by a caller: their call could not be answered. The
+    request reads the key's own details (OpenRouter) or looks up a model (Gemini); it
+    generates nothing and costs nothing.
+    """
+
+    def __init__(self, settings: "Settings", verifier: "ProviderVerifier | None" = None) -> None:
+        self._settings = settings
+        self._verifier = verifier
+        self.state: AiKey = "unknown"
+
+    async def run(self) -> bool:
+        from app.integrations.verifiers import HttpProviderVerifier
+        from app.knowledge.embeddings import EMBEDDING_MODEL
+
+        key = self._settings.platform_llm_key.get_secret_value()
+        if not key:
+            self.state = "not_set"
+            return False
+        provider = "openrouter" if self._settings.llm_provider == "openrouter" else "gemini"
+        verifier = self._verifier or HttpProviderVerifier()
+        result = await verifier.verify(
+            "embeddings", provider, None, {"model": EMBEDDING_MODEL}, {"api_key": key}
+        )
+        self.state = (
+            "ok"
+            if result.outcome == "verified"
+            else "rejected"
+            if result.outcome == "invalid"
+            else "unreachable"
+        )
+        if self.state == "rejected":
+            # One line an alert can be set on; never the key.
+            logger.error("platform_ai_key_rejected", extra={"provider": provider})
+        return False
+
+
+async def record_worker_status(
+    sessions: async_sessionmaker[AsyncSession],
+    extra: Callable[[], dict[str, Any]] | None = None,
+) -> bool:
+    """Write down what the worker's queues look like. Runs in the worker, once a minute.
+    `extra` adds what the worker learned otherwise (whether the AI key works)."""
     async with sessions.begin() as session:
         await verify_worker_role(session)
         queues = dict((await session.execute(QUEUES)).mappings().one())
+        if extra is not None:
+            queues.update(extra())
         now = datetime.now(UTC)
         await session.execute(
             insert(PlatformStatus)
@@ -105,7 +158,11 @@ async def record_worker_status(sessions: async_sessionmaker[AsyncSession]) -> bo
                 index_elements=["id"], set_={"worker_seen_at": now, "queues": queues}
             )
         )
-    late = {name: count for name, count in queues.items() if count and name.endswith("_late")}
+    late = {
+        name: count
+        for name, count in queues.items()
+        if isinstance(count, int) and count and name.endswith("_late")
+    }
     if late:
         # One line an alert can be set on, with numbers only.
         logger.error("queues_running_late", extra={"queues": ",".join(sorted(late))})
@@ -194,6 +251,39 @@ def _queue_items(queues: dict[str, Any]) -> list[HealthItem]:
     return items
 
 
+def ai_key_item(state: object) -> HealthItem | None:
+    """The platform AI key's line; none until the worker has checked it."""
+    title = "Platform AI key"
+    if state == "ok":
+        return HealthItem(key="ai_key", title=title, status="ok", detail="The key works.")
+    if state == "rejected":
+        return HealthItem(
+            key="ai_key",
+            title=title,
+            status="problem",
+            detail="The AI account refuses the platform's key. Calls and texts of clinics "
+            "without their own AI account cannot be answered: save a working key under "
+            "Providers and email.",
+        )
+    if state == "unreachable":
+        return HealthItem(
+            key="ai_key",
+            title=title,
+            status="warning",
+            detail="The AI account could not be reached to check the key. It is checked "
+            "again within ten minutes.",
+        )
+    if state == "not_set":
+        return HealthItem(
+            key="ai_key",
+            title=title,
+            status="warning",
+            detail="No platform AI key is saved. Only clinics with their own AI account "
+            "can take calls and texts.",
+        )
+    return None
+
+
 class SystemHealthService:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = sessions
@@ -236,6 +326,8 @@ class SystemHealthService:
                 HealthItem(key="worker", title="Background worker", status="ok", detail="Running.")
             )
             items.extend(_queue_items(status.queues))
+            if (key := ai_key_item(status.queues.get("ai_key"))) is not None:
+                items.append(key)
 
         total, failed = int(replies["replies"]), int(replies["failed"])
         first = replies["first_words_ms"]

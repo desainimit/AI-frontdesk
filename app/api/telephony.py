@@ -461,7 +461,8 @@ async def stream_status(
         await service.finish(
             CallContext(tenant_id, call_id, params["CallSid"], UUID(request.state.request_id)),
             "failed" if event == "stream-error" else "completed",
-            event,
+            # Spelled like every other ending ("stream_stopped"), not as Twilio does.
+            event.replace("-", "_"),
         )
     return Response(status_code=204)
 
@@ -1190,6 +1191,7 @@ async def run_media(
                             sent,
                             post_call_input=post_call_input,
                             start_timings=start_timings(pipeline, opened_at),
+                            from_stream=True,
                         )
                     )
             except (SQLAlchemyError, TimeoutError, ApplicationError):
