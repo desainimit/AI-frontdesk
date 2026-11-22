@@ -90,15 +90,173 @@ def themselves(name: str) -> bool:
     return _plain(name).strip(" .,!?").casefold() in _THEMSELVES
 
 
+# Who someone is to the caller, said without "my" (call 23 Nov: "माता जी", "mothers").
+RELATIONS = frozenset(
+    [
+        "mother",
+        "mothers",
+        "mom",
+        "moms",
+        "mum",
+        "mummy",
+        "mama",
+        "father",
+        "dad",
+        "daddy",
+        "papa",
+        "son",
+        "daughter",
+        "wife",
+        "husband",
+        "child",
+        "kid",
+        "kids",
+        "children",
+        "baby",
+        "brother",
+        "sister",
+        "grandmother",
+        "grandma",
+        "granny",
+        "grandfather",
+        "grandpa",
+        "parents",
+        "parent",
+        "aunt",
+        "auntie",
+        "uncle",
+        "माँ",
+        "मां",
+        "माता",
+        "माताजी",
+        "मम्मी",
+        "मम्मीजी",
+        "मदर",
+        "पापा",
+        "पापाजी",
+        "पिता",
+        "पिताजी",
+        "बेटा",
+        "बेटे",
+        "बेटी",
+        "पत्नी",
+        "बीवी",
+        "पति",
+        "भाई",
+        "बहन",
+        "दीदी",
+        "दादी",
+        "दादा",
+        "नानी",
+        "नाना",
+        "सास",
+        "ससुर",
+        "बच्चा",
+        "बच्चे",
+        "बच्ची",
+        "वाइफ",
+        "हसबैंड",
+        "maa",
+        "mata",
+        "mataji",
+        "mummy",
+        "mammi",
+        "pita",
+        "pitaji",
+        "beta",
+        "bete",
+        "beti",
+        "patni",
+        "biwi",
+        "pati",
+        "behen",
+        "behan",
+        "didi",
+        "dadi",
+        "dada",
+        "nani",
+        "nana",
+        "saas",
+        "sasur",
+        "bachcha",
+        "bachche",
+        "bacchi",
+        "મા",
+        "મમ્મી",
+        "બા",
+        "માતાજી",
+        "પપ્પા",
+        "પિતા",
+        "બાપુજી",
+        "દીકરો",
+        "દીકરા",
+        "દીકરી",
+        "પત્ની",
+        "પતિ",
+        "ભાઈ",
+        "બહેન",
+        "દાદી",
+        "દાદા",
+        "નાની",
+        "નાના",
+        "સાસુ",
+        "સસરા",
+        "છોકરો",
+        "છોકરી",
+        "બાળક",
+    ]
+)
+# Said around a relation, never a name on their own.
+_AROUND = frozenset(
+    [
+        "my",
+        "our",
+        "मेरी",
+        "मेरे",
+        "मेरा",
+        "हमारी",
+        "हमारे",
+        "meri",
+        "mere",
+        "mera",
+        "hamari",
+        "hamare",
+        "મારી",
+        "મારા",
+        "મારું",
+        "અમારી",
+        "अमारा",
+        "જી",
+        "जी",
+        "ji",
+        "jee",
+        "को",
+        "ko",
+    ]
+)
+_WORDS = re.compile(r"[\wऀ-૿]+")
+
+
+def _relation_words(text: str) -> list[str]:
+    return [word.casefold() for word in _WORDS.findall(_plain(text))]
+
+
 def for_someone_else(text: str, language: str) -> bool:
     pattern = _pattern(language)
-    return bool(pattern and pattern.search(_plain(text)))
+    if pattern and pattern.search(_plain(text)):
+        return True
+    return any(word in RELATIONS for word in _relation_words(text))
 
 
 def only_a_relation(name: str, language: str) -> bool:
-    """Whether the name is only who they are to the caller ("my mother", "मेरी माँ")."""
+    """Whether the name is only who they are to the caller ("my mother", "मेरी माँ",
+    "माता जी"): no one's own name is in it."""
     pattern = _pattern(language)
-    if pattern is None or not pattern.search(_plain(name)):
-        return False
-    rest = re.findall(r"[\wऀ-૿]+", pattern.sub(" ", _plain(name)))
-    return all(word.casefold() in _LEFTOVER for word in rest)
+    plain = pattern.sub(" ", _plain(name)) if pattern else _plain(name)
+    words = _relation_words(plain)
+    said_relation = bool(pattern and pattern.search(_plain(name))) or any(
+        word in RELATIONS for word in words
+    )
+    return said_relation and all(
+        word in RELATIONS or word in _AROUND or word in _LEFTOVER for word in words
+    )

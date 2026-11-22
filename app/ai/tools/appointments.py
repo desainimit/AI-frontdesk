@@ -431,7 +431,12 @@ class AppointmentFlow:
         command = AvailabilityInput.model_validate(payload.model_dump())
         if command.visit_type is not None:
             state.visit_type = command.visit_type
-        if command.patient_name and not command.moving:
+        if (
+            command.patient_name
+            and not command.moving
+            and not only_a_relation(command.patient_name, state.language)
+        ):
+            # "माता जी" is who they are, not a name: the name is asked before booking.
             state.booking_for = command.patient_name.strip()
         # The model may leave out `moving` after listing what they have booked.
         moving = command.moving or (state.listed_own_appointments and command.visit_type is None)
@@ -523,6 +528,12 @@ class AppointmentFlow:
                 if found[0] is None:
                     return {"earlier_visits": False}
                 patient_id = found[0]
+        elif any(
+            turn.speaker == "caller" and for_someone_else(turn.text, state.language)
+            for turn in state.transcript_turns[state.doctor_from_turn :]
+        ):
+            # For someone not named yet: the caller's own visits are not theirs.
+            return None
         try:
             rows = await self.appointments.list(
                 session.request(state),
