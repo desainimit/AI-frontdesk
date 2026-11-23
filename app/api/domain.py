@@ -16,6 +16,7 @@ from app.appointments.availability import AvailabilityService
 from app.appointments.commands import (
     BookAppointment,
     CancelAppointment,
+    RecordVisit,
     RescheduleAppointment,
     SlotRequest,
 )
@@ -275,7 +276,7 @@ async def list_appointments(
     database: DatabaseDependency,
     limit: Limit = 50,
     cursor: Cursor = None,
-    status: Literal["booked", "cancelled"] | None = None,
+    status: Literal["booked", "cancelled", "completed", "no_show"] | None = None,
     provider_id: UUID | None = None,
     patient_id: UUID | None = None,
     starts_from: Since = None,
@@ -321,6 +322,16 @@ async def cancel_appointment(
 ) -> AppointmentView:
     return await AppointmentService(UnitOfWork(database.session_factory)).cancel(
         context, appointment_id, command, idempotency_key
+    )
+
+
+@router.post("/appointments/{appointment_id}/visit")
+async def record_visit(
+    appointment_id: UUID, command: RecordVisit, context: Context, database: DatabaseDependency
+) -> AppointmentView:
+    """What happened: arrived, seen ('completed'), not come ('no_show'), or undone."""
+    return await AppointmentService(UnitOfWork(database.session_factory)).record_visit(
+        context, appointment_id, command
     )
 
 

@@ -91,3 +91,12 @@ class CancelAppointment(BaseModel):
         },
     )
     expected_version: int = Field(ge=1, examples=[1])
+
+
+class RecordVisit(BaseModel):
+    """What the front desk saw: the patient arrived, was seen, or did not come; `booked`
+    takes back a mark made by mistake."""
+
+    model_config = ConfigDict(extra="forbid")
+    outcome: Literal["arrived", "completed", "no_show", "booked"]
+    expected_version: int = Field(ge=1)

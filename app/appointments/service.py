@@ -5,7 +5,12 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 from app.appointments.availability import appointment_minutes, booking_window
-from app.appointments.commands import BookAppointment, CancelAppointment, RescheduleAppointment
+from app.appointments.commands import (
+    BookAppointment,
+    CancelAppointment,
+    RecordVisit,
+    RescheduleAppointment,
+)
 from app.appointments.errors import (
     AppointmentStateError,
     PastTimeError,
@@ -24,6 +29,10 @@ from app.core.database.unit_of_work import Transaction, UnitOfWork
 from app.core.errors import ApplicationError, AuthorizationError, NotFoundError
 from app.events.outbox import EventType
 from app.notifications.appointments import queue_appointment_messages
+
+# Marked in from this long before the start, and until this long after it ends.
+ARRIVE_EARLY = timedelta(hours=2)
+ARRIVE_LATE = timedelta(hours=6)
 
 
 class AppointmentService:
@@ -152,7 +161,7 @@ class AppointmentService:
         limit: int,
         offset: int,
         *,
-        status: str | None = None,
+        status: str | tuple[str, ...] | None = None,
         provider_id: UUID | None = None,
         patient_id: UUID | None = None,
         starts_from: datetime | None = None,
@@ -315,6 +324,48 @@ class AppointmentService:
             entity.starts_at - datetime.now(UTC) < notice
         ):
             raise TooLateToChangeError()
+
+    async def record_visit(
+        self, context: RequestContext, appointment_id: UUID, command: RecordVisit
+    ) -> AppointmentView:
+        """Mark what happened. Arrived: from two hours before until the day ends, the
+        appointment stays booked. Seen or not come: once it has started; anything still
+        waiting to be sent for it (a reminder) is dropped. Booked: undoes a mark."""
+        require_permission(context, Permission.APPOINTMENT_WRITE)
+        now = datetime.now(UTC)
+        async with self._uow.transaction(context) as tx:
+            entity = await self._get(tx, appointment_id, lock=True)
+            if entity.version != command.expected_version:
+                raise StaleAppointmentError()
+            outcome = command.outcome
+            if outcome == "booked":
+                if entity.status not in {"completed", "no_show"} and entity.arrived_at is None:
+                    raise AppointmentStateError()
+                entity.status, entity.outcome_at, entity.arrived_at = "booked", None, None
+                action = AuditAction.APPOINTMENT_OUTCOME_UNDONE
+            elif entity.status != "booked":
+                raise AppointmentStateError()
+            elif outcome == "arrived":
+                if not entity.starts_at - ARRIVE_EARLY <= now <= entity.ends_at + ARRIVE_LATE:
+                    raise AppointmentStateError()
+                entity.arrived_at = now
+                action = AuditAction.APPOINTMENT_ARRIVED
+            else:
+                if entity.starts_at > now + timedelta(minutes=15):
+                    raise AppointmentStateError()
+                if outcome == "no_show" and entity.arrived_at is not None:
+                    raise AppointmentStateError()
+                entity.status, entity.outcome_at = outcome, now
+                action = (
+                    AuditAction.APPOINTMENT_COMPLETED
+                    if outcome == "completed"
+                    else AuditAction.APPOINTMENT_NO_SHOW
+                )
+                await tx.messages.cancel_for_appointment(entity.id)
+            entity.version += 1
+            await tx.appointments.flush()
+            AuditService(tx.audit).record(context, action, "appointment", entity.id)
+            return AppointmentView.model_validate(entity)
 
     @staticmethod
     async def _get(tx: Transaction, identity: UUID, *, lock: bool = False) -> Appointment:

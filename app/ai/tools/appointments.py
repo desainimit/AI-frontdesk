@@ -564,7 +564,8 @@ class AppointmentFlow:
                 session.request(state),
                 1,
                 0,
-                status="booked",
+                # Seen, or not marked either way; one they did not come to is not a visit.
+                status=("booked", "completed"),
                 patient_id=patient_id,
                 starts_to=datetime.now(UTC),
                 newest_first=True,

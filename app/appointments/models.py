@@ -31,7 +31,9 @@ class Appointment(TenantRecord):
             name="fk_appointments_service",
         ),
         CheckConstraint("ends_at > starts_at", name="positive_duration"),
-        CheckConstraint("status IN ('booked', 'cancelled')", name="status_allowed"),
+        CheckConstraint(
+            "status IN ('booked', 'cancelled', 'completed', 'no_show')", name="status_allowed"
+        ),
         CheckConstraint("version >= 1", name="positive_version"),
         CheckConstraint(
             "visit_type IS NULL OR visit_type IN ('new_patient', 'follow_up', 'other')",
@@ -68,6 +70,10 @@ class Appointment(TenantRecord):
     # team needs before the patient arrives. Empty for bookings made without them.
     visit_type: Mapped[str | None] = mapped_column(String(20), default=None)
     reason: Mapped[str | None] = mapped_column(String(200), default=None)
+    # The front desk marked them in; the appointment stays booked, its time taken.
+    arrived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # When it was marked seen ('completed') or not come ('no_show').
+    outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class AppointmentCounter(Base):

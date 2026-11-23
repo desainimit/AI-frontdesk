@@ -21,11 +21,13 @@ class AppointmentView(BaseModel):
     service_id: UUID | None = None
     starts_at: datetime
     ends_at: datetime
-    status: Literal["booked", "cancelled"]
+    status: Literal["booked", "cancelled", "completed", "no_show"]
     version: int
     number: int
     visit_type: Literal["new_patient", "follow_up", "other"] | None = None
     reason: str | None = None
+    arrived_at: datetime | None = None
+    outcome_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     # Display labels for lists. The patient name is present only for callers who may

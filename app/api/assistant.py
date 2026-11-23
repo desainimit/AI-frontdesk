@@ -16,6 +16,7 @@ from app.ai.models import AiTurn
 from app.ai.runtime import AssistantRuntime
 from app.api.dependencies import get_resources
 from app.api.tenancy import Context, Cursor, DatabaseDependency, Limit, Search
+from app.appointments.models import Appointment
 from app.auth.policies import Permission, require_permission
 from app.calls.models import Call
 from app.core.database.pages import Page, decode_cursor, page
@@ -29,6 +30,7 @@ from app.messaging.service import (
     StaffText,
 )
 from app.messaging.test_chat import TOOL_LABELS, ChatMessage, TestChat
+from app.settings.store import load_settings
 from app.tickets.service import (
     NewTicket,
     TicketCounts,
@@ -274,6 +276,56 @@ async def call_turns(
                 error=row.error,
                 model=row.model,
                 cost_usd=round(float(row.cost_usd) + float(row.checks_cost_usd), 6),
+            )
+            for row in rows
+        ]
+
+
+class DailyVisits(BaseModel):
+    """Appointments by the day they were for, and what became of them."""
+
+    day: date
+    # Still booked: coming, or past and not yet marked seen or not come.
+    booked: int
+    completed: int
+    no_show: int
+    cancelled: int
+
+
+@router.get("/analytics/visits")
+async def visit_outcomes(
+    context: Context,
+    database: DatabaseDependency,
+    start: Annotated[date, Query(alias="from")],
+    end: Annotated[date, Query(alias="to")],
+) -> list[DailyVisits]:
+    """Seen, not come and cancelled, per day of the appointment, in the clinic's time."""
+    require_permission(context, Permission.APPOINTMENT_READ)
+    if end < start or (end - start).days > 366:
+        raise HTTPException(422, "Invalid analytics date range")
+    async with database.session_factory.begin() as session:
+        await enter_tenant_scope(session, context)
+        zone = (await load_settings(session, context.tenant_id)).clinic.timezone
+        day = cast(func.timezone(zone, Appointment.starts_at), Date)
+        rows = await session.execute(
+            select(
+                day,
+                func.count().filter(Appointment.status == "booked"),
+                func.count().filter(Appointment.status == "completed"),
+                func.count().filter(Appointment.status == "no_show"),
+                func.count().filter(Appointment.status == "cancelled"),
+            )
+            .where(
+                Appointment.tenant_id == context.tenant_id,
+                day >= start,
+                day <= end,
+            )
+            .group_by(day)
+            .order_by(day)
+        )
+        return [
+            DailyVisits(
+                day=row[0], booked=row[1], completed=row[2], no_show=row[3], cancelled=row[4]
             )
             for row in rows
         ]

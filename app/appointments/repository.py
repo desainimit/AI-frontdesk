@@ -53,7 +53,7 @@ class AppointmentRepository(ScopedRepository[Appointment]):
         limit: int,
         offset: int,
         *,
-        status: str | None = None,
+        status: str | tuple[str, ...] | None = None,
         provider_id: UUID | None = None,
         patient_id: UUID | None = None,
         starts_from: datetime | None = None,
@@ -64,7 +64,9 @@ class AppointmentRepository(ScopedRepository[Appointment]):
         query = select(Appointment).where(Appointment.tenant_id == self._context.tenant_id)
         if self._context.actor_type == ActorType.CALLER:
             query = query.where(self._callers())
-        if status is not None:
+        if isinstance(status, tuple):
+            query = query.where(Appointment.status.in_(status))
+        elif status is not None:
             query = query.where(Appointment.status == status)
         if provider_id is not None:
             query = query.where(Appointment.provider_id == provider_id)

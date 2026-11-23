@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.llm.base import LLMMessage, LLMProvider, LLMRequest
@@ -206,7 +206,8 @@ class CallerHistory:
                     Appointment.patient_id == patient_id,
                     Appointment.starts_at < datetime.now(UTC),
                     Appointment.starts_at >= since,
-                    Appointment.status == "booked",
+                    # Seen, or not marked either way; a visit they did not come to is not one.
+                    Appointment.status.in_(("booked", "completed")),
                 )
                 .order_by(Appointment.starts_at.desc())
                 .limit(PAST_VISITS)
@@ -214,4 +215,18 @@ class CallerHistory:
             for starts_at, provider in visits:
                 when = starts_at.astimezone(zone).strftime("%d %b")
                 lines.append(f"Earlier visit: {when} with {provider}")
+            missed = await database.scalar(
+                select(func.count())
+                .select_from(Appointment)
+                .where(
+                    Appointment.tenant_id == session.tenant_id,
+                    Appointment.patient_id == patient_id,
+                    Appointment.status == "no_show",
+                    Appointment.starts_at >= datetime.now(UTC) - timedelta(days=365),
+                )
+            )
+            if missed:
+                # For the clinic's own rule on missed visits (a deposit after three, say),
+                # which the model reads in the clinic's documents; never said as blame.
+                lines.append(f"Visits they did not come to in the last year: {missed}")
         return "\n".join(lines)[:4000]
