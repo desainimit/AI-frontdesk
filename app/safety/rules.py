@@ -117,3 +117,14 @@ def deterministic_rule(text: str, previous_hint: str = "none") -> RuleResult:
                 hint = "breathing"
             return RuleResult(SafetyDecision.CLARIFY, "ambiguous_symptom", hint)
     return RuleResult(SafetyDecision.CONTINUE, "none")
+
+
+def names_a_symptom(utterance: str) -> bool:
+    """Whether a symptom word the rules know is said, in any call language."""
+    return bool(SYMPTOM.search(utterance.casefold()))
+
+
+def just_a_visit(utterance: str) -> bool:
+    """Asking for a visit ("bring my mother in", "दिखाना है") with no symptom said."""
+    text = utterance.casefold()
+    return bool(SCHEDULING.search(text)) and not SYMPTOM.search(text)

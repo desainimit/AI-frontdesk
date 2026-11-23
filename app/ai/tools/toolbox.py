@@ -19,6 +19,7 @@ from app.ai.tools.appointments import (
     NoInput,
     Outcome,
     RegisterInput,
+    RenameInput,
     RescheduleInput,
     ToolInput,
 )
@@ -308,6 +309,13 @@ def build_tools(
             "Propose a new time for one of the person's appointments. The server asks to confirm.",
             RescheduleInput,
             propose("reschedule_appointment"),
+        ),
+        Tool(
+            "change_patient_name",
+            "Put the right name on an appointment: a family member's name given after booking, "
+            "or a name that was misheard. Never book again or move it for a name.",
+            RenameInput,
+            flow.rename,
         ),
         Tool(
             "create_ticket",

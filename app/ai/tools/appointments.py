@@ -198,6 +198,16 @@ class RescheduleInput(CancelInput):
     starts_at: AwareDatetime
 
 
+class RenameInput(ToolInput):
+    appointment_id: UUID | None = Field(
+        default=None,
+        description="From list_my_appointments; leave out for the one booked on this call.",
+    )
+    new_name: str = Field(
+        min_length=2, max_length=120, description="The person's own name, as they said it."
+    )
+
+
 def said(session: Session, instant: datetime, timezone: str, language: str) -> str:
     """An appointment time as a receptionist says it on a call; as written in a text."""
     if session.channel == "voice":
@@ -217,16 +227,30 @@ class Outcome(BaseModel):
     offer: str = ""
 
 
-def times_offer(session: Session, language: str, doctor: object, times: list[str]) -> str:
+def times_offer(
+    session: Session, language: str, doctor: object, times: list[str], taken: str = ""
+) -> str:
     """One doctor's nearest free times, said by the server on a call: two at most, the
-    closest first. Empty for a text (the model's reply can say more there) or when the
-    doctor's name is not known."""
+    closest first. `taken`: the time they asked for, said first when it is not free
+    (asked for 7, they heard 5:30 or 5 and had to ask again, call 23 Nov). Empty for a
+    text (the model's reply can say more there) or when the doctor's name is not known."""
     name = str(doctor or "").strip()
     if session.channel != "voice" or not name or not times:
         return ""
     if len(times) == 1:
-        return spoken(language, "times_one", provider=name, first=times[0])
-    return spoken(language, "times_two", provider=name, first=times[0], second=times[1])
+        offer = spoken(language, "times_one", provider=name, first=times[0])
+    else:
+        offer = spoken(language, "times_two", provider=name, first=times[0], second=times[1])
+    return spoken(language, "asked_not_free", time=taken) + " " + offer if taken else offer
+
+
+def asked_time_taken(
+    session: Session, command: "AvailabilityInput", first: object, timezone: str, language: str
+) -> str:
+    """The time they asked for, as said, when the nearest free one is another."""
+    if command.around is None or _same_instant(first, command.around.isoformat()):
+        return ""
+    return said(session, command.around, timezone, language)
 
 
 @dataclass(frozen=True)
@@ -492,6 +516,7 @@ class AppointmentFlow:
                 state.language,
                 items[0]["doctor"],
                 [str(item["when"]) for item in items[:2]],
+                asked_time_taken(session, command, items[0]["starts_at"], timezone, state.language),
             )
             if items
             else ""
@@ -660,6 +685,9 @@ class AppointmentFlow:
                     state.language,
                     only["doctor"],
                     [str(time["when"]) for time in only["free"][:2]],
+                    asked_time_taken(
+                        session, command, only["free"][0]["starts_at"], timezone, state.language
+                    ),
                 ),
             )
         return Outcome(
@@ -868,6 +896,13 @@ class AppointmentFlow:
                 )
             else:
                 change = RescheduleInput.model_validate(payload.model_dump())
+                if change.starts_at == row.starts_at:
+                    # Its own time is taken by itself: "keep 5:30, only change the name"
+                    # came back as "5:30 has another appointment" (call 23 Nov).
+                    return Outcome(
+                        status="already_at_that_time",
+                        next="nothing_to_move; for a different name on it use change_patient_name",
+                    )
                 slots = await self.availability.slots(
                     request,
                     provider_id,
@@ -899,6 +934,51 @@ class AppointmentFlow:
         state.active_flow_state.transition(FlowStep.AWAITING_CONFIRMATION)
         state.active_intent = action
         return Outcome(status="confirmation_required", say=summary)
+
+    async def rename(
+        self, session: Session, state: ConversationState, payload: BaseModel
+    ) -> BaseModel:
+        """Put the right name on an appointment: a family member's name given after
+        booking, or a name that was misheard. Never a new booking or a move."""
+        command = RenameInput.model_validate(payload.model_dump())
+        if not session.writes:
+            return Outcome(status="test_mode", say=spoken(state.language, "test_mode"))
+        name = " ".join(command.new_name.split())
+        if only_a_relation(name, state.language) or themselves(name):
+            return Outcome(status="name_needed", next="ask_for_their_own_name_then_try_again")
+        chosen = command.appointment_id or (
+            UUID(state.booked_this_call[-1]) if state.booked_this_call else None
+        )
+        # One booked on this call needs no more than booking did; an older one is
+        # managed, and asks what managing asks.
+        booked_now = chosen is not None and str(chosen) in state.booked_this_call
+        refused = self._must_be_known(session, state, managing=not booked_now)
+        if refused is not None:
+            return refused
+        if chosen is None:
+            return Outcome(
+                status="appointment_needed",
+                next="list_my_appointments_then_change_patient_name_with_its_appointment_id",
+            )
+        request = session.request(state)
+        try:
+            row = await self.appointments.get(request, chosen)
+        except ApplicationError:
+            return Outcome(status="appointment_unavailable", next="list_my_appointments")
+        if row.status != "booked":
+            return Outcome(status="appointment_unavailable", next="list_my_appointments")
+        done = await self.identity.rename(session, state, row.patient_id, name)
+        if done == "not_theirs":
+            return Outcome(status="not_allowed", next="offer_to_take_a_message_for_the_team")
+        _, timezone = await self._provider(session, state, row.provider_id)
+        when = said(session, row.starts_at, timezone, state.language)
+        if done == "for_the_team":
+            return Outcome(status="passed_to_team", say=spoken(state.language, "name_for_team"))
+        state.booking_for = None
+        return Outcome(
+            status="name_changed",
+            say=spoken(state.language, "name_changed", time=when, name=name),
+        )
 
     @staticmethod
     def _ask_who_it_is_for(state: ConversationState, booking: BookInput) -> Outcome | None:
@@ -1073,6 +1153,8 @@ class AppointmentFlow:
         operation.status = "completed"
         confirmation.reset()
         state.active_flow_state.transition(FlowStep.COMPLETED)
+        if operation.action == "book_appointment":
+            state.booked_this_call = [*state.booked_this_call, str(result.id)][-20:]
         # A time just booked is no longer on offer.
         booked_at = result.starts_at.isoformat()
         state.active_flow_state.offered_slots = [

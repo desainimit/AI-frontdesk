@@ -94,6 +94,26 @@ _GREETING = re.compile(
 _WELCOME = re.compile(r"welcome|swagat|स्वागत|સ્વાગત", re.IGNORECASE)
 
 
+def without_greeting(state: ConversationState, said: list[str], line: str) -> str:
+    """The line as it should be said once the person has been greeted: nothing when it
+    only greets, and without its "Hi Nimit," when a question follows (heard after a
+    caller's "Ha." on 23 Nov). Any other line, as it is."""
+    if greets_again(state, said, line):
+        return ""
+    if said or not state.last_agent_response:
+        return line
+    opening = _GREETING.match(line)
+    if opening is None:
+        return line
+    rest = line[opening.end() :]
+    # The name or honorific after the greeting, up to its first pause.
+    pause = re.match(r"^[^,!.।?]{0,30}?[,!.।]\s*", rest)
+    rest = rest[pause.end() :] if pause else rest.lstrip(" ,!.।")
+    if not rest.strip():
+        return ""
+    return rest[0].upper() + rest[1:]
+
+
 def greets_again(state: ConversationState, said: list[str], line: str) -> bool:
     """A reply's first sentence that only greets, when the person has been greeted.
     Short: a longer sentence that starts with "hi" says more, and is kept."""
@@ -430,7 +450,8 @@ class Engine:
                                 yield done("safety")
                                 return
                             for line in gate.feed(sentence):
-                                if not greets_again(state, said, line):
+                                line = without_greeting(state, said, line)
+                                if line:
                                     yield say(line)
                         if gate.wrong:
                             break
@@ -459,7 +480,8 @@ class Engine:
                         return
                     ready = gate.finish(splitter.finish(cut_off=completed.finish == "length"))
                     for line in ready:
-                        if not greets_again(state, said, line):
+                        line = without_greeting(state, said, line)
+                        if line:
                             yield say(line)
                 if gate.wrong or completed is None:
                     # Nothing of it was said; asked for again in the call's language, once.

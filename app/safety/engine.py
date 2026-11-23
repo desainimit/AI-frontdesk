@@ -14,7 +14,7 @@ from app.safety.classifier import SafetyClassifier
 from app.safety.handover_messages import handover_message
 from app.safety.messages import safety_message
 from app.safety.numbers import EmergencyLines
-from app.safety.rules import deterministic_rule
+from app.safety.rules import deterministic_rule, just_a_visit, names_a_symptom
 
 logger = logging.getLogger(__name__)
 
@@ -119,10 +119,18 @@ class SafetyEngine:
                         "semantic",
                     )
                 elif (
-                    signal.kind in {"urgent", "uncertain"}
-                    and signal.confidence >= 0.65
+                    (
+                        (signal.kind == "urgent" and signal.confidence >= 0.65)
+                        or (
+                            signal.kind == "uncertain"
+                            and (signal.confidence >= 0.85 or names_a_symptom(utterance))
+                        )
+                    )
                     and decision == SafetyDecision.CONTINUE
+                    and not just_a_visit(utterance)
                 ):
+                    # "मुझे माता जी को दिखाना है" (bring my mother in) was read as
+                    # "uncertain" and asked about chest pain (call 23 Nov).
                     decision, reason, source = (
                         SafetyDecision.CLARIFY,
                         "possible_urgent_symptom",

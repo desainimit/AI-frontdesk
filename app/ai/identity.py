@@ -6,6 +6,7 @@ also issue a short code (see `CallPatientAccess`).
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -195,6 +196,51 @@ class ContactIdentity:
             database.add(member)
             await database.flush()
             return member.id
+
+    async def rename(
+        self, session: Session, state: ConversationState, patient_id: UUID, name: str
+    ) -> Literal["renamed", "for_the_team", "not_theirs"]:
+        """Put `name` on a patient the caller may rename: a family member they booked for
+        (under their number), or their own record when it was made on this call (a name
+        misheard as they registered). An established record of their own is not changed
+        on a phone call: the team is asked to. Anyone else's: refused."""
+        caller = state.identity_state.patient_id if state.identity_state.is_verified else None
+        if caller is None or not session.writes:
+            return "not_theirs"
+        async with self._sessions.begin() as database:
+            await enter_tenant_scope(database, session.request(state))
+            patient = await database.scalar(
+                select(Patient)
+                .where(Patient.tenant_id == session.tenant_id, Patient.id == patient_id)
+                .with_for_update()
+            )
+            if patient is None:
+                return "not_theirs"
+            family = patient.contact_patient_id == caller
+            new_on_this_call = patient.id == caller and patient.created_at >= state.created_at
+            if patient.id == caller and not new_on_this_call:
+                voice = session.channel == "voice"
+                await open_ticket(
+                    database,
+                    session.tenant_id,
+                    source="call" if voice else "sms",
+                    subject="Name correction",
+                    description=f'The caller asked for the name on their record to be "{name}".',
+                    priority="normal",
+                    patient_id=patient.id,
+                    contact=session.contact,
+                    call_id=session.conversation_id if voice else None,
+                    conversation_id=None if voice else session.conversation_id,
+                    author="assistant",
+                    dedupe_key=f"name:{session.conversation_id}:{patient.id}",
+                )
+                return "for_the_team"
+            if not (family or new_on_this_call):
+                return "not_theirs"
+            patient.display_name = name.strip()[:200]
+        if patient.id == caller:
+            state.caller_name = (name.split() or [state.caller_name or ""])[0]
+        return "renamed"
 
     async def family_names(self, session: Session, state: ConversationState) -> dict[UUID, str]:
         """The caller's family members on file, by id: whose appointment is whose."""

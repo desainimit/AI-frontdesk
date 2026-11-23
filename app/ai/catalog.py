@@ -11,6 +11,7 @@ APPOINTMENT_TOOLS = frozenset(
         "book_appointment",
         "cancel_appointment",
         "reschedule_appointment",
+        "change_patient_name",
     }
 )
 # Always available: leave a request for the team, or ask for a person.

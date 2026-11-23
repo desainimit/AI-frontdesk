@@ -49,6 +49,8 @@ class LLMSafetyClassifier:
                     "Distinguish past, negated, hypothetical, and scheduling statements "
                     "from current "
                     "danger. Use 'uncertain' for possible symptoms with weak evidence. "
+                    "Wanting a visit, a check-up or to bring someone to the doctor, with no "
+                    "symptom described, is 'none'. "
                     "Return only the required structured fields; reason_code is a broad category, "
                     "never a diagnosis. Never provide advice. Separately, feeling is how the "
                     "person seems from their words alone, in any language: neutral unless "
