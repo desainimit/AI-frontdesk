@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request, Response
+from sqlalchemy import select
 
 from app.api.tenancy import (
     Context,
@@ -22,6 +23,8 @@ from app.appointments.commands import (
 )
 from app.appointments.schemas import AppointmentView, Slot
 from app.appointments.service import AppointmentService
+from app.appointments.waitlist import WaitlistEntry, WaitlistView
+from app.auth.policies import Permission, require_permission
 from app.calendar_sync.service import CalendarService
 from app.clinic.schemas import (
     ProviderScheduleView,
@@ -33,7 +36,8 @@ from app.clinic.schemas import (
 )
 from app.clinic.service import ClinicService
 from app.core.database.pages import Page, decode_cursor, page
-from app.core.database.unit_of_work import UnitOfWork
+from app.core.database.unit_of_work import UnitOfWork, enter_tenant_scope
+from app.core.errors import NotFoundError
 from app.locations.schemas import CreateLocation, LocationView
 from app.locations.service import LocationService
 from app.patients.schemas import (
@@ -323,6 +327,40 @@ async def cancel_appointment(
     return await AppointmentService(UnitOfWork(database.session_factory)).cancel(
         context, appointment_id, command, idempotency_key
     )
+
+
+@router.get("/waitlist")
+async def list_waitlist(
+    context: Context, database: DatabaseDependency, limit: Limit = 50
+) -> list[WaitlistView]:
+    """Who is waiting for a time (or was offered one), oldest first."""
+    require_permission(context, Permission.APPOINTMENT_READ)
+    async with database.session_factory.begin() as session:
+        await enter_tenant_scope(session, context)
+        rows = await session.scalars(
+            select(WaitlistEntry)
+            .where(
+                WaitlistEntry.tenant_id == context.tenant_id,
+                WaitlistEntry.status.in_(("waiting", "offered")),
+            )
+            .order_by(WaitlistEntry.created_at)
+            .limit(limit)
+        )
+        return [WaitlistView.model_validate(row) for row in rows]
+
+
+@router.post("/waitlist/{entry_id}/remove", status_code=204)
+async def remove_from_waitlist(
+    entry_id: UUID, context: Context, database: DatabaseDependency
+) -> Response:
+    require_permission(context, Permission.APPOINTMENT_WRITE)
+    async with database.session_factory.begin() as session:
+        await enter_tenant_scope(session, context)
+        entry = await session.get(WaitlistEntry, entry_id)
+        if entry is None or entry.tenant_id != context.tenant_id:
+            raise NotFoundError()
+        entry.status = "removed"
+    return Response(status_code=204)
 
 
 @router.post("/appointments/{appointment_id}/visit")

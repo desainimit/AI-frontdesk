@@ -22,6 +22,7 @@ from app.ai.tools.appointments import (
     RenameInput,
     RescheduleInput,
     ToolInput,
+    WaitlistInput,
 )
 from app.ai.tools.registry import Tool, ToolRegistry
 from app.ai.wording import spoken
@@ -309,6 +310,13 @@ def build_tools(
             "Propose a new time for one of the person's appointments. The server asks to confirm.",
             RescheduleInput,
             propose("reschedule_appointment"),
+        ),
+        Tool(
+            "join_waitlist",
+            "When no time suits them: put them on the waiting list for a doctor (or any) "
+            "between two dates; a time that frees up is texted to them.",
+            WaitlistInput,
+            flow.join_waitlist,
         ),
         Tool(
             "change_patient_name",

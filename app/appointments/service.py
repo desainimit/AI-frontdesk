@@ -20,6 +20,7 @@ from app.appointments.errors import (
 )
 from app.appointments.models import Appointment
 from app.appointments.schemas import AppointmentView
+from app.appointments.waitlist import offer_freed_time
 from app.audit.events import AuditAction
 from app.audit.service import AuditService
 from app.auth.context import ActorType, RequestContext
@@ -215,6 +216,14 @@ class AppointmentService:
                 EventType.APPOINTMENT_CANCELLED, await self._for_calendar(tx, entity)
             )
             await queue_appointment_messages(tx, entity, "cancelled")
+            # Its time goes to those waiting for one, by text (app/appointments/waitlist).
+            timezone = (
+                await tx.schedule.timezone(entity.provider_id)
+                or (await tx.schedule.settings()).clinic.timezone
+            )
+            await offer_freed_time(
+                tx.appointments.session, tx.messages, context.tenant_id, entity, timezone
+            )
             return tx.idempotency.save(result)
 
     async def reschedule(

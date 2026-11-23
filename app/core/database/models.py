@@ -2,6 +2,7 @@
 
 from app.ai.models import AiTurn as AiTurn
 from app.appointments.models import Appointment as Appointment
+from app.appointments.waitlist import WaitlistEntry as WaitlistEntry
 from app.audit.models import AuditEvent as AuditEvent
 from app.calendar_sync.models import AppointmentCalendarLink as AppointmentCalendarLink
 from app.calendar_sync.models import CalendarBusyBlock as CalendarBusyBlock

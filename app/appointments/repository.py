@@ -16,6 +16,11 @@ class AppointmentRepository(ScopedRepository[Appointment]):
     def __init__(self, session: AsyncSession, context: RequestContext) -> None:
         super().__init__(Appointment, session, context)
 
+    @property
+    def session(self) -> AsyncSession:
+        """For work that goes with an appointment change in the same transaction."""
+        return self._session
+
     def _callers(self) -> ColumnElement[bool]:
         """A caller's own appointments and those of family members they booked for."""
         patient = self._context.patient_id

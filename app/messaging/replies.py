@@ -17,10 +17,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.wording import spoken
-from app.appointments.commands import CancelAppointment
+from app.appointments.commands import BookAppointment, CancelAppointment
 from app.appointments.errors import TooLateToChangeError
 from app.appointments.models import Appointment
 from app.appointments.service import AppointmentService
+from app.appointments.waitlist import WaitlistEntry, pending_offer
 from app.auth.context import ActorType, RequestContext
 from app.core.database.rls import set_tenant_scope
 from app.core.database.unit_of_work import UnitOfWork
@@ -128,6 +129,11 @@ async def answer_reminder_reply(
     choice = reply_choice(text)
     if choice is None or not contact:
         return None
+    if choice == "confirm":
+        # A waitlist offer is the newer question when both are open.
+        taken = await _take_offer(sessions, tenant_id, conversation_id, contact, language)
+        if taken is not None:
+            return taken
     async with sessions.begin() as session:
         await set_tenant_scope(session, tenant_id)
         found = await _reminded(session, tenant_id, contact)
@@ -163,3 +169,79 @@ async def answer_reminder_reply(
     except ApplicationError:
         return None
     return spoken(language, "reply_cancelled", time=at)
+
+
+async def _take_offer(
+    sessions: async_sessionmaker[AsyncSession],
+    tenant_id: UUID,
+    conversation_id: UUID,
+    contact: str,
+    language: str,
+) -> str | None:
+    """Book a waitlist offer held for this number; None when there is none."""
+    async with sessions.begin() as session:
+        await set_tenant_scope(session, tenant_id)
+        entry = await pending_offer(session, tenant_id, contact)
+        if entry is None or entry.offered_starts_at is None or entry.offered_provider_id is None:
+            return None
+        caller = await session.scalar(
+            select(Conversation.patient_id).where(
+                Conversation.tenant_id == tenant_id,
+                Conversation.channel == "sms",
+                Conversation.contact == contact,
+            )
+        )
+        offer = (
+            entry.id,
+            entry.patient_id,
+            entry.offered_provider_id,
+            entry.service_id,
+            entry.offered_starts_at,
+            entry.language or language,
+        )
+    entry_id, patient_id, provider_id, service_id, starts_at, said_in = offer
+    if caller is None:
+        return None
+    context = RequestContext(
+        uuid4(),
+        tenant_id,
+        None,
+        ActorType.CALLER,
+        conversation_id=conversation_id,
+        patient_id=caller,
+    )
+    try:
+        booked = await AppointmentService(UnitOfWork(sessions)).book(
+            context,
+            BookAppointment(
+                provider_id=provider_id,
+                patient_id=patient_id,
+                service_id=service_id,
+                starts_at=starts_at,
+            ),
+            f"waitlist:{entry_id}",
+        )
+    except ApplicationError:
+        # Someone else said yes first, or the time went another way.
+        await _set_entry(sessions, tenant_id, entry_id, "waiting")
+        return spoken(said_in, "waitlist_gone")
+    await _set_entry(sessions, tenant_id, entry_id, "booked")
+    async with sessions.begin() as session:
+        await set_tenant_scope(session, tenant_id)
+        timezone = (await load_settings(session, tenant_id)).clinic.timezone
+    return spoken(
+        said_in,
+        "waitlist_booked",
+        time=when(booked.starts_at, timezone, said_in),
+        reference=booked.reference,
+    )
+
+
+async def _set_entry(
+    sessions: async_sessionmaker[AsyncSession], tenant_id: UUID, entry_id: UUID, status: str
+) -> None:
+    async with sessions.begin() as session:
+        await set_tenant_scope(session, tenant_id)
+        entry = await session.get(WaitlistEntry, entry_id)
+        if entry is not None:
+            entry.status = status

@@ -6,7 +6,7 @@ only then writes. A test chat proposes nothing and writes nothing.
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -196,6 +196,17 @@ class CancelInput(ToolInput):
 
 class RescheduleInput(CancelInput):
     starts_at: AwareDatetime
+
+
+class WaitlistInput(ToolInput):
+    provider_id: UUID | None = Field(default=None, description="Leave out for any doctor.")
+    from_date: date = Field(description="The first day they could come.")
+    to_date: date = Field(description="The last day they could come.")
+    patient_name: str | None = Field(
+        default=None,
+        max_length=120,
+        description="Only for someone else: that person's name as said, never 'my mother'.",
+    )
 
 
 class RenameInput(ToolInput):
@@ -935,6 +946,42 @@ class AppointmentFlow:
         state.active_flow_state.transition(FlowStep.AWAITING_CONFIRMATION)
         state.active_intent = action
         return Outcome(status="confirmation_required", say=summary)
+
+    async def join_waitlist(
+        self, session: Session, state: ConversationState, payload: BaseModel
+    ) -> BaseModel:
+        """No time suits: they wait for one, and a cancelled one is texted to them."""
+        command = WaitlistInput.model_validate(payload.model_dump())
+        if not session.writes:
+            return Outcome(status="test_mode", say=spoken(state.language, "test_mode"))
+        refused = self._must_be_known(session, state, managing=False)
+        if refused is not None:
+            return refused
+        today = datetime.now(UTC).date()
+        earliest = max(command.from_date, today)
+        latest = min(max(command.to_date, earliest), earliest + timedelta(days=90))
+        caller = state.identity_state.patient_id
+        if caller is None:
+            return Outcome(status="identity_required", next="ask_their_name_then_register_them")
+        named = (command.patient_name or "").strip()
+        patient_id = caller
+        if named and not themselves(named):
+            if only_a_relation(named, state.language):
+                return Outcome(status="patient_name_needed", next="ask_the_persons_own_name")
+            member = await self.identity.add_family_member(session, state, named)
+            if member is None:
+                return Outcome(status="cannot_join", next="offer_to_take_a_message")
+            patient_id = member
+        joined = await self.identity.join_waitlist(
+            session, state, patient_id, earliest, latest, command.provider_id, named
+        )
+        if not joined:
+            return Outcome(status="cannot_join", next="offer_to_take_a_message")
+        return Outcome(
+            status="on_waiting_list",
+            next="tell_them_they_will_get_a_text_if_a_time_opens_between_those_dates",
+            items=[{"from": earliest.isoformat(), "to": latest.isoformat()}],
+        )
 
     async def rename(
         self, session: Session, state: ConversationState, payload: BaseModel

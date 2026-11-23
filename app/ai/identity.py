@@ -5,7 +5,7 @@ clinic does not know can be registered as a new patient. On the phone, reception
 also issue a short code (see `CallPatientAccess`).
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai.caller_check import names_match
 from app.ai.session import Session
 from app.appointments.models import Appointment
+from app.appointments.waitlist import new_entry
 from app.calls.models import Call
 from app.conversation.state import (
     ConversationState,
@@ -241,6 +242,36 @@ class ContactIdentity:
         if patient.id == caller:
             state.caller_name = (name.split() or [state.caller_name or ""])[0]
         return "renamed"
+
+    async def join_waitlist(
+        self,
+        session: Session,
+        state: ConversationState,
+        patient_id: UUID,
+        earliest: date,
+        latest: date,
+        provider_id: UUID | None,
+        name: str,
+    ) -> bool:
+        """Put the caller, or a family member they named, on the waitlist under the
+        number they called from. False without a number to text."""
+        if not session.contact or not session.writes:
+            return False
+        async with self._sessions.begin() as database:
+            await enter_tenant_scope(database, session.request(state))
+            database.add(
+                new_entry(
+                    session.tenant_id,
+                    patient_id,
+                    session.contact,
+                    earliest,
+                    latest,
+                    provider_id=provider_id,
+                    name=name,
+                    language=state.language,
+                )
+            )
+        return True
 
     async def family_names(self, session: Session, state: ConversationState) -> dict[UUID, str]:
         """The caller's family members on file, by id: whose appointment is whose."""

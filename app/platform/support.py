@@ -68,6 +68,8 @@ SUPPORT_ROUTES: dict[tuple[str, str], Permission | None] = {
     ("POST", "/api/v1/appointments/{appointment_id}/cancel"): Permission.APPOINTMENT_WRITE,
     ("POST", "/api/v1/appointments/{appointment_id}/reschedule"): Permission.APPOINTMENT_WRITE,
     ("POST", "/api/v1/appointments/{appointment_id}/visit"): Permission.APPOINTMENT_WRITE,
+    ("GET", "/api/v1/waitlist"): Permission.APPOINTMENT_READ,
+    ("POST", "/api/v1/waitlist/{entry_id}/remove"): Permission.APPOINTMENT_WRITE,
     ("GET", "/api/v1/knowledge/documents"): Permission.KNOWLEDGE_READ,
     ("POST", "/api/v1/knowledge/documents"): Permission.KNOWLEDGE_WRITE,
     ("GET", "/api/v1/knowledge/documents/{document_id}/versions"): Permission.KNOWLEDGE_READ,
