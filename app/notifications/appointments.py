@@ -8,6 +8,7 @@ never needs to read patient records.
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from app.ai.wording import spoken
 from app.appointments.models import Appointment, reference
 from app.conversation.locales import LanguagePolicy
 from app.core.database.unit_of_work import Transaction
@@ -107,3 +108,33 @@ async def queue_appointment_messages(tx: Transaction, entity: Appointment, chang
         # Booked inside the reminder window: the confirmation already says it all.
         if remind_at > datetime.now(UTC):
             await queue("reminder", wording.text("reminder_text", language, main), remind_at)
+
+
+async def queue_recall(tx: Transaction, entity: Appointment, seen_at: datetime) -> None:
+    """A visit marked seen whose type asks patients back: a text that many days later,
+    in their language, from the clinic's number. Dropped if they book before then."""
+    if entity.service_id is None:
+        return
+    service = await tx.schedule.service(entity.service_id)
+    days = service.recall_after_days if service is not None else None
+    if not days:
+        return
+    patient = await tx.patients.get(entity.patient_id)
+    if patient is None or not patient.phone or patient.sms_opt_out:
+        return
+    sender = await tx.messages.sender_number(entity.provider_id)
+    if sender is None:
+        return
+    settings = await tx.schedule.settings()
+    language = message_language(patient.language, settings.receptionist.languages)
+    name = (patient.display_name.split() or [""])[0]
+    await tx.messages.enqueue(
+        channel="sms",
+        kind="recall",
+        recipient=patient.phone,
+        sender=sender,
+        body=spoken(language, "recall_text", name=name, clinic=settings.clinic.name)[:SMS_LIMIT],
+        available_at=seen_at + timedelta(days=days),
+        appointment_id=entity.id,
+        dedupe_key=f"recall:{entity.id}:{int(seen_at.timestamp())}",
+    )

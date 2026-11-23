@@ -21,6 +21,7 @@ PACK = LanguagePack(
         "book_offer_for": "તો {time}, {provider} સાથે, {name} માટે. બુક કરી દઉં?",
         "times_two": "{provider} પાસે {first} અથવા {second} નો સમય છે. કયો સમય ફાવશે?",
         "times_one": "{provider} પાસે {first} નો સમય છે. એ ફાવશે?",
+        "recall_text": "નમસ્તે {name}, {clinic} માં તમારી આગલી મુલાકાતનો સમય થઈ ગયો છે. બુક કરવા અહીં જવાબ આપો અથવા અમને ફોન કરો.",
         "waitlist_offer": "{time} નો એક સમય ખાલી થયો છે. બુક કરવા YES મોકલો.",
         "waitlist_booked": "થઈ ગયું, {time} ની અપોઇન્ટમેન્ટ બુક છે. તમારો અપોઇન્ટમેન્ટ નંબર {reference} છે.",
         "waitlist_gone": "માફ કરશો, એ સમય હમણાં જ કોઈએ લઈ લીધો. તમે વેઇટિંગ લિસ્ટમાં છો.",

@@ -35,6 +35,7 @@ PACK = LanguagePack(
         "book_offer_for": "Donc {time} avec {provider}, pour {name}. Je le réserve ?",
         "times_two": "{provider} est disponible {first} ou {second}. Qu'est-ce qui vous convient le mieux ?",
         "times_one": "{provider} est disponible {first}. Cela vous convient ?",
+        "recall_text": "Bonjour {name}, c'est le moment de votre prochaine visite chez {clinic}. Répondez ici ou appelez-nous pour réserver.",
         "waitlist_offer": "Un créneau s'est libéré : {time}. Répondez OUI pour le réserver.",
         "waitlist_booked": "C'est fait, votre rendez-vous est {time}. Votre numéro de rendez-vous est {reference}.",
         "waitlist_gone": "Désolé, ce créneau vient d'être pris. Vous restez sur la liste d'attente.",

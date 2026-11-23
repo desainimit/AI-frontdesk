@@ -80,6 +80,19 @@ class MessageRepository:
             .values(status="cancelled")
         )
 
+    async def cancel_recalls_to(self, recipient: str) -> None:
+        """A patient who booked again needs no "time for your next visit" text."""
+        await self._session.execute(
+            update(OutboundMessage)
+            .where(
+                OutboundMessage.tenant_id == self._tenant_id,
+                OutboundMessage.kind == "recall",
+                OutboundMessage.recipient == recipient,
+                OutboundMessage.status == "queued",
+            )
+            .values(status="cancelled")
+        )
+
     async def cancel_texts_to(self, recipient: str) -> None:
         """A patient who opted out of texts gets none of the ones still waiting."""
         await self._session.execute(

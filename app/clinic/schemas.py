@@ -14,6 +14,8 @@ class ServiceCommand(_Command):
     description: str = Field(default="", max_length=1000)
     duration_minutes: int = Field(ge=5, le=240, multiple_of=5, examples=[30])
     is_active: bool = True
+    # After a visit of this type is marked seen, the patient is texted to come back.
+    recall_after_days: int | None = Field(default=None, ge=7, le=730, examples=[180])
 
 
 class ServiceView(BaseModel):
@@ -23,6 +25,7 @@ class ServiceView(BaseModel):
     description: str
     duration_minutes: int
     is_active: bool
+    recall_after_days: int | None = None
 
 
 class ScheduleWindow(_Command):

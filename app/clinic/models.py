@@ -25,11 +25,17 @@ class Service(TenantRecord):
         UniqueConstraint("tenant_id", "id", name="uq_services_tenant_id_id"),
         UniqueConstraint("tenant_id", "name", name="uq_services_name"),
         CheckConstraint("duration_minutes BETWEEN 5 AND 240", name="duration_range"),
+        CheckConstraint(
+            "recall_after_days IS NULL OR recall_after_days BETWEEN 7 AND 730",
+            name="recall_range",
+        ),
     )
     name: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(String(1000), default="", server_default="")
     duration_minutes: Mapped[int] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # Patients seen for this are texted to come back after this many days.
+    recall_after_days: Mapped[int | None] = mapped_column(Integer, default=None)
 
 
 class ProviderSchedule(TenantRecord):

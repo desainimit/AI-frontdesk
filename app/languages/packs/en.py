@@ -21,6 +21,7 @@ PACK = LanguagePack(
         "book_offer_for": "Okay, so that's {provider} {time}, for {name}. Shall I book it?",
         "times_two": "{provider} is free {first}, or {second}. Which would suit you?",
         "times_one": "{provider} is free {first}. Would that work for you?",
+        "recall_text": "Hello {name}, it's time for your next visit at {clinic}. Reply here or call us to book.",
         "waitlist_offer": "A time has opened up {time}. Reply YES to book it.",
         "waitlist_booked": "Done, it's booked {time}. Your appointment number is {reference}.",
         "waitlist_gone": "Sorry, that time has just been taken. You're still on the waiting list.",

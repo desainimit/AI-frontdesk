@@ -35,6 +35,7 @@ PACK = LanguagePack(
         "book_offer_for": "Toh {time}, {provider} ke saath, {name} ke liye. Kya main book kar doon?",
         "times_two": "{provider} ke paas {first} ya {second} ka time hai. Kaunsa theek rahega?",
         "times_one": "{provider} ke paas {first} ka time hai. Kya yeh theek rahega?",
+        "recall_text": "Namaste {name}, {clinic} mein aapki agli visit ka time ho gaya hai. Book karne ke liye yahan reply karein ya humein phone karein.",
         "waitlist_offer": "{time} ka ek time khaali hua hai. Book karne ke liye YES bhejein.",
         "waitlist_booked": "Ho gaya, {time} ki appointment book hai. Aapka appointment number {reference} hai.",
         "waitlist_gone": "Maaf kijiye, woh time abhi kisi aur ne le liya. Aap waiting list mein bane hue hain.",

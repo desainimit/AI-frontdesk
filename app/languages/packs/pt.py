@@ -35,6 +35,7 @@ PACK = LanguagePack(
         "book_offer_for": "Então seria {time} com {provider}, para {name}. Posso agendar?",
         "times_two": "{provider} tem horário {first} ou {second}. Qual fica melhor para você?",
         "times_one": "{provider} tem horário {first}. Pode ser?",
+        "recall_text": "Olá {name}, está na hora da sua próxima consulta na {clinic}. Responda aqui ou ligue para agendar.",
         "waitlist_offer": "Abriu um horário: {time}. Responda SIM para agendar.",
         "waitlist_booked": "Pronto, sua consulta é {time}. O número da consulta é {reference}.",
         "waitlist_gone": "Desculpe, esse horário acabou de ser ocupado. Você continua na lista de espera.",

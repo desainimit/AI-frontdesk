@@ -29,7 +29,7 @@ from app.calendar_sync.service import CalendarService
 from app.core.database.unit_of_work import Transaction, UnitOfWork
 from app.core.errors import ApplicationError, AuthorizationError, NotFoundError
 from app.events.outbox import EventType
-from app.notifications.appointments import queue_appointment_messages
+from app.notifications.appointments import queue_appointment_messages, queue_recall
 
 # Marked in from this long before the start, and until this long after it ends.
 ARRIVE_EARLY = timedelta(hours=2)
@@ -115,6 +115,9 @@ class AppointmentService:
                 tx.outbox.appointment(
                     EventType.APPOINTMENT_CREATED, await self._for_calendar(tx, entity)
                 )
+                # Booked again: a waiting "time for your next visit" text is not needed.
+                if patient.phone:
+                    await tx.messages.cancel_recalls_to(patient.phone)
                 await queue_appointment_messages(tx, entity, "booked")
                 return tx.idempotency.save(result)
         except IntegrityError as exc:
@@ -352,6 +355,8 @@ class AppointmentService:
                     raise AppointmentStateError()
                 entity.status, entity.outcome_at, entity.arrived_at = "booked", None, None
                 action = AuditAction.APPOINTMENT_OUTCOME_UNDONE
+                # A recall queued by the mark goes with it.
+                await tx.messages.cancel_for_appointment(entity.id)
             elif entity.status != "booked":
                 raise AppointmentStateError()
             elif outcome == "arrived":
@@ -371,6 +376,8 @@ class AppointmentService:
                     else AuditAction.APPOINTMENT_NO_SHOW
                 )
                 await tx.messages.cancel_for_appointment(entity.id)
+                if outcome == "completed":
+                    await queue_recall(tx, entity, now)
             entity.version += 1
             await tx.appointments.flush()
             AuditService(tx.audit).record(context, action, "appointment", entity.id)
