@@ -35,6 +35,9 @@ PACK = LanguagePack(
         "book_offer_for": "Toh {time}, {provider} ke saath, {name} ke liye. Kya main book kar doon?",
         "times_two": "{provider} ke paas {first} ya {second} ka time hai. Kaunsa theek rahega?",
         "times_one": "{provider} ke paas {first} ka time hai. Kya yeh theek rahega?",
+        "reply_confirmed": "Dhanyavaad, {time} aapka intezaar rahega.",
+        "reply_cancelled": "Aapki {time} ki appointment cancel kar di gayi hai.",
+        "reply_too_late": "Appointment itni paas hai ki message se cancel nahi ho sakti. Kripya clinic ko phone karein.",
         "asked_not_free": "{time} ka time khaali nahi hai.",
         "name_changed": "Ho gaya, {time} ki appointment ab {name} ke naam par hai.",
         "name_for_team": "Aapke record mein naam theek karne ke liye maine team ko bata diya hai, woh kar denge.",
@@ -290,6 +293,7 @@ PACK = LanguagePack(
         "subject_cancellation": "{clinic} mein aapki appointment cancel ho gayi hai",
         "subject_reminder": "Reminder: {clinic} mein aapki appointment",
         "number_suffix": "Appointment number: {number}.",
+        "reply_hint": "Confirm karne ke liye 1, cancel karne ke liye 2 bhejein.",
         "date": "{weekday}, {day} {month}, {period} {time12}",
     },
     clock=ClockWords(

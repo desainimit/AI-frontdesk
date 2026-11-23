@@ -79,6 +79,10 @@ async def queue_appointment_messages(tx: Transaction, entity: Appointment, chang
             # Every message carries the number, whatever wording the clinic saved.
             body = f"{body} " + words["number_suffix"].format(number=values["appointment_number"])
         for channel, recipient in channels:
+            sent = body
+            if kind == "reminder" and channel == "sms":
+                # Answered by the server: 1 confirms, 2 cancels (app/messaging/replies.py).
+                sent = f"{body} {words['reply_hint']}"
             await tx.messages.enqueue(
                 channel=channel,
                 kind=kind,
@@ -87,7 +91,7 @@ async def queue_appointment_messages(tx: Transaction, entity: Appointment, chang
                 subject=words[f"subject_{kind}"].format(clinic=settings.clinic.name)
                 if channel == "email"
                 else None,
-                body=body[:SMS_LIMIT] if channel == "sms" else body,
+                body=sent[:SMS_LIMIT] if channel == "sms" else sent,
                 available_at=available_at,
                 appointment_id=entity.id,
                 # The version changes with every move or cancellation.

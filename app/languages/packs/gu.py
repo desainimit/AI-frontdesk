@@ -21,6 +21,9 @@ PACK = LanguagePack(
         "book_offer_for": "તો {time}, {provider} સાથે, {name} માટે. બુક કરી દઉં?",
         "times_two": "{provider} પાસે {first} અથવા {second} નો સમય છે. કયો સમય ફાવશે?",
         "times_one": "{provider} પાસે {first} નો સમય છે. એ ફાવશે?",
+        "reply_confirmed": "આભાર, {time} તમારી રાહ જોઈશું.",
+        "reply_cancelled": "તમારી {time} ની અપોઇન્ટમેન્ટ રદ કરી દીધી છે.",
+        "reply_too_late": "અપોઇન્ટમેન્ટ એટલી નજીક છે કે મેસેજથી રદ નહીં થાય. કૃપા કરીને ક્લિનિકને ફોન કરો.",
         "asked_not_free": "{time} નો સમય ખાલી નથી.",
         "name_changed": "થઈ ગયું, {time} ની અપોઇન્ટમેન્ટ હવે {name} ના નામે છે.",
         "name_for_team": "તમારા રેકોર્ડમાં નામ સુધારવા માટે મેં ટીમને કહી દીધું છે, તેઓ કરી દેશે.",
@@ -213,6 +216,7 @@ PACK = LanguagePack(
         "subject_cancellation": "{clinic}માં તમારી મુલાકાત રદ થઈ છે",
         "subject_reminder": "યાદ અપાવીએ: {clinic}માં તમારી મુલાકાત",
         "number_suffix": "અપોઇન્ટમેન્ટ નંબર: {number}.",
+        "reply_hint": "આવવાની ખાતરી માટે 1, રદ કરવા માટે 2 મોકલો.",
         "date": "{weekday}, {day} {month} {year}, {period} {time12}",
     },
     clock=ClockWords(

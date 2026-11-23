@@ -32,6 +32,7 @@ from app.core.errors import ApplicationError, NotFoundError
 from app.knowledge.digest import clinic_knowledge
 from app.languages import all_packs
 from app.messaging.models import Conversation, ConversationMessage
+from app.messaging.replies import answer_reminder_reply
 from app.notifications.models import OutboundMessage
 from app.notifications.repository import MessageRepository
 from app.patients.models import Patient
@@ -230,14 +231,26 @@ class TextAssistant:
         done: Done | None = None
         try:
             ConversationStateManager.process_caller_utterance(state, said)
-            async with self._runtime.open(tenant_id) as engine:
-                async for event in engine.run(session, state, said):
-                    if isinstance(event, Say):
-                        reply.append(event.text)
-                    elif isinstance(event, Handoff):
-                        handoff = event
-                    elif isinstance(event, Done):
-                        done = event
+            # "1" or "2" after a reminder is answered by the server, not the model.
+            answered = await answer_reminder_reply(
+                self._sessions,
+                tenant_id,
+                conversation_id,
+                session.contact,
+                said,
+                state.language,
+            )
+            if answered is not None:
+                reply.append(answered)
+            else:
+                async with self._runtime.open(tenant_id) as engine:
+                    async for event in engine.run(session, state, said):
+                        if isinstance(event, Say):
+                            reply.append(event.text)
+                        elif isinstance(event, Handoff):
+                            handoff = event
+                        elif isinstance(event, Done):
+                            done = event
         except Exception:
             # Whatever went wrong, the patient is not left without an answer.
             logger.error("text_turn_failed", extra={"conversation_id": str(conversation_id)})

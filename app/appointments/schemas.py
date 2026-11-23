@@ -28,6 +28,7 @@ class AppointmentView(BaseModel):
     reason: str | None = None
     arrived_at: datetime | None = None
     outcome_at: datetime | None = None
+    confirmed_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     # Display labels for lists. The patient name is present only for callers who may

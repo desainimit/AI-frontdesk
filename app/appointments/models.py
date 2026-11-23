@@ -72,6 +72,8 @@ class Appointment(TenantRecord):
     reason: Mapped[str | None] = mapped_column(String(200), default=None)
     # The front desk marked them in; the appointment stays booked, its time taken.
     arrived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # The patient replied to their reminder that they are coming.
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # When it was marked seen ('completed') or not come ('no_show').
     outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
