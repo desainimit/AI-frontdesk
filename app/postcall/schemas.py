@@ -27,6 +27,8 @@ class PostCallInput(BaseModel):
     safety_decision: str = Field(default="continue", max_length=40)
     appointment_action: str | None = Field(default=None, max_length=40)
     appointment_status: str | None = Field(default=None, max_length=40)
+    # Appointments booked on the call; the last operation alone hid earlier ones.
+    bookings: int = Field(default=0, ge=0, le=20)
 
     @classmethod
     def capture(cls, state: ConversationState) -> "PostCallInput":
@@ -38,6 +40,7 @@ class PostCallInput(BaseModel):
             safety_decision=state.safety_state.decision.value,
             appointment_action=operation.action if operation else None,
             appointment_status=operation.status if operation else None,
+            bookings=len(state.booked_this_call),
         )
 
 

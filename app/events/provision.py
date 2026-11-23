@@ -196,6 +196,9 @@ async def provision_worker(settings: Settings) -> None:
             )
             # What texts, number rental and document indexing cost, and Twilio's own
             # price read back for each use (app/platform/reconcile.py). Numbers only.
+            # What a call's summary cost, written after the call (app/workflows).
+            # Insert only, nothing read back (app/workflows/activities.py).
+            await connection.exec_driver_sql(f"GRANT INSERT ON ai_turns TO {quoted}")
             await connection.exec_driver_sql(f"REVOKE ALL ON call_usage FROM {quoted}")
             await connection.exec_driver_sql(
                 f"GRANT SELECT, INSERT, UPDATE ON call_usage TO {quoted}"

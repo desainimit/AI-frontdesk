@@ -12,6 +12,8 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from types import FrameType
+from typing import Any
+from uuid import UUID
 
 from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError
@@ -20,6 +22,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 # Every table must be registered in this process: queue rows reference tables whose
 # models no queue imports by itself.
 import app.core.database.models  # noqa: F401  # pyright: ignore[reportUnusedImport]
+from app.ai.runtime import models_for
 from app.calendar_sync.sync import CalendarSync
 from app.core.database.session import Database
 from app.core.logging import configure_logging
@@ -31,7 +34,7 @@ from app.events.processor import EventProcessor
 from app.events.providers import RetryPolicy
 from app.events.store import OutboxStore, verify_worker_role
 from app.identity.mail import deliver_one
-from app.integrations.resolver import TenantIntegrationResolver
+from app.integrations.resolver import IntegrationUnavailableError, TenantIntegrationResolver
 from app.knowledge.embeddings import open_embedder
 from app.knowledge.storage import build_storage
 from app.knowledge.worker import KnowledgeWorker
@@ -45,6 +48,7 @@ from app.platform.health import (
     record_worker_status,
 )
 from app.platform.reconcile import NumberRental, UsageReconciler
+from app.postcall.summary import write_summary
 from app.workflows.activities import WorkflowActivities
 from app.workflows.runner import JobRunner
 from app.workflows.store import WorkflowIntentStore
@@ -105,7 +109,28 @@ async def build_queues(settings: Settings, stack: AsyncExitStack) -> list[Queue]
         timeout_seconds=10,
         telemetry=telemetry,
     )
-    jobs = JobRunner(WorkflowIntentStore(sessions), WorkflowActivities(sessions))
+    summary_resolver = TenantIntegrationResolver(sessions, settings, role_check=verify_worker_role)
+
+    async def summarize(
+        tenant_id: UUID, call_id: UUID, lines: list[dict[str, str]], facts: dict[str, Any]
+    ) -> tuple[str, Any, str, str] | None:
+        try:
+            models = await models_for(settings, summary_resolver, tenant_id)
+        except IntegrationUnavailableError:
+            return None
+        try:
+            async with asyncio.timeout(30):
+                written = await write_summary(models.quick, lines, facts)
+            # The quick model reports its use to the set's meter.
+            usage, paid_by = models.meter.take(), models.meter.paid_by
+            model = str(getattr(models.quick, "model", "") or "")
+            return written.text(), usage, model, paid_by
+        finally:
+            await models.close()
+
+    jobs = JobRunner(
+        WorkflowIntentStore(sessions), WorkflowActivities(sessions, summarize=summarize)
+    )
     await redis.ping()
     queues = [
         Queue("outbox", events.process_one, 1),

@@ -148,3 +148,65 @@ async def test_worker_runs_the_post_call_job_enqueued_when_a_call_ends(
         assert intent.status == "dispatched" and intent.lease_token is None
     finally:
         await worker_db.close()
+
+
+async def test_a_written_summary_replaces_the_quote_and_its_cost_is_kept(
+    tenancy: TenancyFixture,
+) -> None:
+    """The report says what was wanted, done and left, from the model; no email or number
+    gets through either way; its cost is kept with the call, not counted as a reply."""
+    from app.ai.llm.base import Usage
+    from app.ai.models import AiTurn
+
+    number = "+1" + str(uuid4().int)[:10]
+    async with tenancy.admin.begin() as session:
+        session.add(PhoneNumber(tenant_id=tenancy.a.tenant_id, number=number))
+    calls = CallService(tenancy.database.session_factory)
+    context = await calls.receive(number, "CA" + uuid4().hex, uuid4())
+    state = ConversationStateManager.create_initial_state(
+        context.call_id, context.tenant_id, context.provider_call_id
+    )
+    ConversationStateManager.process_caller_utterance(state, "Book my mother, mail me at a@b.co")
+    state.append_transcript_turn("agent", "Done, she is booked for Monday at ten.")
+    await calls.finish(
+        context, "completed", "stream_stopped", post_call_input=PostCallInput.capture(state)
+    )
+    seen: list[tuple[list[dict[str, str]], dict[str, object]]] = []
+
+    async def summarize(
+        _tenant: object, _call: object, lines: list[dict[str, str]], facts: dict[str, object]
+    ) -> tuple[str, Usage, str, str]:
+        seen.append((lines, facts))
+        return (
+            "The caller booked their mother for Monday at ten. Write to a@b.co.\nStill to do: none",
+            Usage(1200, 80, 0, 0.0004),
+            "google/gemini-3.5-flash-lite",
+            "platform",
+        )
+
+    worker_settings = tenancy.settings.model_copy(
+        update={"database_url": tenancy.settings.worker_database_url}
+    )
+    worker_db = Database(worker_settings)
+    try:
+        activities = WorkflowActivities(worker_db.session_factory, summarize=summarize)
+        request = WorkflowRequest(str(context.tenant_id), str(context.call_id))
+        assert await activities.record_post_call(request) == "recorded"
+        lines, facts = seen[0]
+        assert "a@b.co" not in str(lines) and facts["call"] == "completed"
+        report = await PostCallQueryService(tenancy.database.session_factory).report(
+            tenancy.context(tenancy.a), context.call_id
+        )
+        assert report.summary.startswith("The caller booked their mother for Monday at ten.")
+        assert "a@b.co" not in report.summary
+        async with tenancy.admin.begin() as session:
+            await set_tenant_scope(session, tenancy.a.tenant_id)
+            turns = (
+                await session.scalars(select(AiTurn).where(AiTurn.call_id == context.call_id))
+            ).all()
+        assert [(turn.outcome, float(turn.cost_usd)) for turn in turns] == [("summary", 0.0004)]
+        # A second run of the job writes nothing more, and asks the model nothing.
+        assert await activities.record_post_call(request) == "recorded"
+        assert len(seen) == 1
+    finally:
+        await worker_db.close()

@@ -20,6 +20,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database.base import Base
 from app.core.database.types import IdentityMixin
 
+# An AI turn that is a call's summary, written after it: its cost counts, but it is
+# not a reply (not in reply counts, speeds or failures).
+SUMMARY_OUTCOME = "summary"
+
 
 class AiTurn(IdentityMixin, Base):
     """One reply of the assistant: what it cost, how fast it was and how it ended.

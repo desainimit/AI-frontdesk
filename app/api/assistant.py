@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import Date, cast, func, select
 
-from app.ai.models import AiTurn
+from app.ai.models import SUMMARY_OUTCOME, AiTurn
 from app.ai.runtime import AssistantRuntime
 from app.api.dependencies import get_resources
 from app.api.tenancy import Context, Cursor, DatabaseDependency, Limit, Search
@@ -259,7 +259,11 @@ async def call_turns(
         rows = (
             await session.scalars(
                 select(AiTurn)
-                .where(AiTurn.tenant_id == context.tenant_id, AiTurn.call_id == call_id)
+                .where(
+                    AiTurn.tenant_id == context.tenant_id,
+                    AiTurn.call_id == call_id,
+                    AiTurn.outcome != SUMMARY_OUTCOME,
+                )
                 .order_by(AiTurn.created_at)
                 .limit(200)
             )
@@ -347,7 +351,7 @@ async def assistant_usage(
         rows = await session.execute(
             select(
                 day,
-                func.count(),
+                func.count().filter(AiTurn.outcome != SUMMARY_OUTCOME),
                 func.coalesce(func.sum(AiTurn.input_tokens), 0),
                 func.coalesce(func.sum(AiTurn.output_tokens), 0),
                 func.avg(AiTurn.first_text_ms),

@@ -70,6 +70,7 @@ SELECT count(*) AS replies,
        mode() WITHIN GROUP (ORDER BY error) AS usual_error
 FROM ai_turns
 WHERE created_at > now() - interval '1 hour' AND channel <> 'test'
+  AND outcome <> 'summary'
 """)
 
 UNANSWERED = text("""

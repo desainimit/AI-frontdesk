@@ -117,7 +117,7 @@ def _tokens(key: Any) -> Any:
     return select(
         key,
         func.max(AiTurn.created_at),
-        func.count(),
+        func.count().filter(AiTurn.outcome != "summary"),
         func.coalesce(func.sum(AiTurn.input_tokens), 0),
         func.coalesce(func.sum(AiTurn.output_tokens), 0),
         func.coalesce(func.sum(AiTurn.cached_tokens), 0),
