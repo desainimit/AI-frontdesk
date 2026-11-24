@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    SmallInteger,
     String,
     UniqueConstraint,
     text,
@@ -36,6 +37,9 @@ class Appointment(TenantRecord):
             "status IN ('booked', 'cancelled', 'completed', 'no_show')", name="status_allowed"
         ),
         CheckConstraint("version >= 1", name="positive_version"),
+        CheckConstraint(
+            "feedback_score IS NULL OR feedback_score BETWEEN 1 AND 5", name="feedback_range"
+        ),
         CheckConstraint(
             "visit_type IS NULL OR visit_type IN ('new_patient', 'follow_up', 'other')",
             name="visit_type_choice",
@@ -85,6 +89,9 @@ class Appointment(TenantRecord):
     outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # Booked as a repeat: the first appointment's id, on it and on each repeat.
     series_id: Mapped[UUID | None] = mapped_column(default=None)
+    # The patient's 1-5 answer to the after-visit text, and when it came.
+    feedback_score: Mapped[int | None] = mapped_column(SmallInteger, default=None)
+    feedback_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class AppointmentCounter(Base):

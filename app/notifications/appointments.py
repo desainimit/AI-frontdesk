@@ -141,3 +141,30 @@ async def queue_recall(tx: Transaction, entity: Appointment, seen_at: datetime) 
         appointment_id=entity.id,
         dedupe_key=f"recall:{entity.id}:{int(seen_at.timestamp() * 1_000_000)}",
     )
+
+
+async def queue_feedback(tx: Transaction, entity: Appointment, seen_at: datetime) -> None:
+    """A visit marked seen, at a clinic that asks: "how was it? reply 1 to 5", some hours
+    later, in the patient's language. Dropped if the mark is taken back."""
+    settings = await tx.schedule.settings()
+    wording = settings.notifications
+    if not wording.feedback_enabled:
+        return
+    patient = await tx.patients.get(entity.patient_id)
+    if patient is None or not patient.phone or patient.sms_opt_out:
+        return
+    sender = await tx.messages.sender_number(entity.provider_id)
+    if sender is None:
+        return
+    language = message_language(patient.language, settings.receptionist.languages)
+    name = (patient.display_name.split() or [""])[0]
+    await tx.messages.enqueue(
+        channel="sms",
+        kind="feedback",
+        recipient=patient.phone,
+        sender=sender,
+        body=spoken(language, "feedback_text", name=name, clinic=settings.clinic.name)[:SMS_LIMIT],
+        available_at=seen_at + timedelta(hours=wording.feedback_hours_after),
+        appointment_id=entity.id,
+        dedupe_key=f"feedback:{entity.id}:{int(seen_at.timestamp() * 1_000_000)}",
+    )

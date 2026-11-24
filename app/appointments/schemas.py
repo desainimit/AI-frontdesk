@@ -30,6 +30,8 @@ class AppointmentView(BaseModel):
     outcome_at: datetime | None = None
     confirmed_at: datetime | None = None
     series_id: UUID | None = None
+    feedback_score: int | None = None
+    feedback_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     # Display labels for lists. The patient name is present only for callers who may

@@ -32,7 +32,7 @@ from app.core.errors import ApplicationError, NotFoundError
 from app.knowledge.digest import clinic_knowledge
 from app.languages import all_packs
 from app.messaging.models import Conversation, ConversationMessage
-from app.messaging.replies import answer_reminder_reply
+from app.messaging.replies import answer_feedback_reply, answer_reminder_reply
 from app.notifications.models import OutboundMessage
 from app.notifications.repository import MessageRepository
 from app.patients.models import Patient
@@ -236,7 +236,15 @@ class TextAssistant:
         try:
             ConversationStateManager.process_caller_utterance(state, said)
             # "1" or "2" after a reminder is answered by the server, not the model.
-            answered = await answer_reminder_reply(
+            # A rating after the after-visit text first: it is the newer question.
+            answered = await answer_feedback_reply(
+                self._sessions,
+                tenant_id,
+                conversation_id,
+                session.contact,
+                said,
+                state.language,
+            ) or await answer_reminder_reply(
                 self._sessions,
                 tenant_id,
                 conversation_id,

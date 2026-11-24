@@ -253,6 +253,11 @@ class NotificationSettings(Section):
     confirmations_enabled: bool = True
     reminders_enabled: bool = True
     reminder_hours_before: int = Field(default=24, ge=1, le=168)
+    # After a visit is marked seen: "how was it? reply 1 to 5". A 4 or 5 is sent the
+    # review link when there is one; a 1 to 3 opens a ticket for the team.
+    feedback_enabled: bool = False
+    feedback_hours_after: int = Field(default=2, ge=1, le=48)
+    review_link: str = Field(default="", max_length=500, pattern=r"^(https://\S+)?$")
     confirmation_text: str = Field(min_length=1, max_length=1000)
     reminder_text: str = Field(min_length=1, max_length=1000)
     cancellation_text: str = Field(

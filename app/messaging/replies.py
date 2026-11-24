@@ -30,6 +30,7 @@ from app.messaging.models import Conversation
 from app.notifications.models import OutboundMessage
 from app.notifications.templates import when
 from app.settings.store import load_settings
+from app.tickets.service import open_ticket
 
 Choice = Literal["confirm", "cancel"]
 _WORD = re.compile(r"(?:[^\W_]|[ऀ-ൿ])+")
@@ -245,3 +246,79 @@ async def _set_entry(
         entry = await session.get(WaitlistEntry, entry_id)
         if entry is not None:
             entry.status = status
+
+
+# How long after the feedback text a bare 1 to 5 is taken as its answer.
+FEEDBACK_WINDOW = timedelta(days=3)
+_SCORE = re.compile(r"^\s*([1-5])(?:\s*/\s*5)?\s*[.!]?\s*$")
+_STARS = re.compile(r"^\s*(⭐{1,5})\s*$")
+
+
+def feedback_score(text: str) -> int | None:
+    """A reply that is only a rating: "4", "5/5", "⭐⭐⭐"."""
+    plain = _SCORE.match(text)
+    if plain:
+        return int(plain.group(1))
+    stars = _STARS.match(text)
+    return len(stars.group(1)) if stars else None
+
+
+async def answer_feedback_reply(
+    sessions: async_sessionmaker[AsyncSession],
+    tenant_id: UUID,
+    conversation_id: UUID,
+    contact: str | None,
+    text: str,
+    language: str,
+) -> str | None:
+    """A rating in answer to the after-visit text, when that text is the newest one this
+    number was sent: kept on the appointment, thanked (with the review link for a 4 or
+    5), and a 1 to 3 is passed to the team. None when it is not one."""
+    score = feedback_score(text)
+    if score is None or not contact:
+        return None
+    async with sessions.begin() as session:
+        await set_tenant_scope(session, tenant_id)
+        latest = (
+            await session.execute(
+                select(OutboundMessage.kind, OutboundMessage.appointment_id)
+                .where(
+                    OutboundMessage.tenant_id == tenant_id,
+                    OutboundMessage.channel == "sms",
+                    OutboundMessage.status == "sent",
+                    OutboundMessage.recipient == contact,
+                    OutboundMessage.kind.in_(("feedback", "reminder", "waitlist_offer")),
+                    OutboundMessage.sent_at >= datetime.now(UTC) - FEEDBACK_WINDOW,
+                )
+                .order_by(OutboundMessage.sent_at.desc())
+                .limit(1)
+            )
+        ).first()
+        if latest is None or latest[0] != "feedback" or latest[1] is None:
+            # A "1" after a reminder confirms it; that is answered elsewhere.
+            return None
+        appointment = await session.get(Appointment, latest[1])
+        if appointment is None or appointment.feedback_score is not None:
+            return None
+        appointment.feedback_score, appointment.feedback_at = score, datetime.now(UTC)
+        settings = await load_settings(session, tenant_id)
+        if score <= 3:
+            await open_ticket(
+                session,
+                tenant_id,
+                source="sms",
+                subject=f"A patient rated their visit {score} out of 5",
+                description="They answered the after-visit text. Please get in touch with them.",
+                category="feedback",
+                patient_id=appointment.patient_id,
+                contact=contact,
+                conversation_id=conversation_id,
+                appointment_id=appointment.id,
+                dedupe_key=f"feedback:{appointment.id}",
+                author="assistant",
+            )
+            return spoken(language, "feedback_sorry")
+        link = settings.notifications.review_link
+        if link:
+            return spoken(language, "feedback_review", link=link)
+        return spoken(language, "feedback_thanks")

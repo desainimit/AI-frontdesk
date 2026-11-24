@@ -358,6 +358,9 @@ class OutcomeSummary(BaseModel):
     attended: int
     no_show: int
     attended_rate: float | None
+    # Answers to the after-visit text (1 to 5), and their average.
+    rated: int = 0
+    average_rating: float | None = None
 
 
 def _share(part: int, whole: int) -> float | None:
@@ -424,13 +427,15 @@ async def outcome_summary(
             select(
                 func.count().filter(Appointment.status == "completed"),
                 func.count().filter(Appointment.status == "no_show"),
+                func.count(Appointment.feedback_score),
+                func.avg(Appointment.feedback_score),
             ).where(
                 Appointment.tenant_id == tenant,
                 Appointment.starts_at >= since,
                 Appointment.starts_at < until,
             )
         )
-        attended, missed = visits.one()
+        attended, missed, rated, rating = visits.one()
     return OutcomeSummary(
         calls=call_count,
         calls_with_booking=calls_booked,
@@ -442,6 +447,8 @@ async def outcome_summary(
         attended=attended,
         no_show=missed,
         attended_rate=_share(attended, attended + missed),
+        rated=rated,
+        average_rating=round(float(rating), 1) if rating is not None else None,
     )
 
 

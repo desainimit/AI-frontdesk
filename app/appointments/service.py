@@ -40,7 +40,11 @@ from app.calendar_sync.service import CalendarService
 from app.core.database.unit_of_work import Transaction, UnitOfWork
 from app.core.errors import ApplicationError, AuthorizationError, NotFoundError
 from app.events.outbox import EventType
-from app.notifications.appointments import queue_appointment_messages, queue_recall
+from app.notifications.appointments import (
+    queue_appointment_messages,
+    queue_feedback,
+    queue_recall,
+)
 
 # Marked in from this long before the start, and until this long after it ends.
 ARRIVE_EARLY = timedelta(hours=2)
@@ -557,6 +561,7 @@ class AppointmentService:
                 await tx.messages.cancel_for_appointment(entity.id)
                 if outcome == "completed":
                     await queue_recall(tx, entity, now)
+                    await queue_feedback(tx, entity, now)
             entity.version += 1
             await tx.appointments.flush()
             AuditService(tx.audit).record(context, action, "appointment", entity.id)
