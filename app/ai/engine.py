@@ -77,11 +77,16 @@ KEEP_PROMISE = (
 )
 
 # Not the caller: the server asking for a reply in the call's language.
+# What it was going to say goes with it: asked again without it, the model started
+# over and asked for a name it had just been given (23 Nov call b91e9a3f).
 RIGHT_LANGUAGE = (
     "(Server note, not the caller.) That reply was not in {language}, the language of "
-    "this call. Give your reply again, in {language} only, carrying on from where the "
-    "conversation is: they have been greeted already, so do not greet them again."
+    'this call, so none of it was said: "{draft}". Say the same thing in {language} '
+    "only, carrying on from where the conversation is, with what they just told you: "
+    "they have been greeted already, so do not greet them again."
 )
+# The most of an unsaid reply quoted back.
+DRAFT_CHARS = 400
 # A sentence that only says hello (and perhaps welcomes them to the clinic), in any of
 # the call languages. After a language switch the model sometimes started over with
 # one ("नमस्ते! ...", 17 Nov call): once the person has been greeted it is not said.
@@ -433,6 +438,7 @@ class Engine:
                 splitter = SentenceSplitter(first_clause=session.channel == "voice")
                 gate = LanguageGate(state.language, check=not relanguaged)
                 completed: Completed | None = None
+                drafted: list[str] = []
                 stream = self.model.stream(
                     ChatRequest(system, tuple(turns), specs, context, conversation, latest)
                 )
@@ -441,6 +447,7 @@ class Engine:
                         if not isinstance(item, TextDelta):
                             completed = item
                             continue
+                        drafted.append(item.text)
                         for sentence in splitter.feed(item.text):
                             semantic, alarm = await self._alarm(semantic, started)
                             if alarm is not None:
@@ -486,7 +493,10 @@ class Engine:
                 if gate.wrong or completed is None:
                     # Nothing of it was said; asked for again in the call's language, once.
                     relanguaged = True
-                    note = RIGHT_LANGUAGE.format(language=language_name(state.language))
+                    draft = " ".join("".join(drafted).split())[:DRAFT_CHARS]
+                    note = RIGHT_LANGUAGE.format(
+                        language=language_name(state.language), draft=draft.replace('"', "'")
+                    )
                     turns.append(UserTurn(note))
                     continue
                 calls = completed.turn.tool_calls

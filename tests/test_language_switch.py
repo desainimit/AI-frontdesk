@@ -107,7 +107,9 @@ async def test_an_english_reply_in_a_hindi_call_is_not_said_but_asked_again() ->
     said, _, done = await turn(built, session, state, "मेरी appointment कौन सी है?")
     assert said == ["जी, appointment पर नाम क्या है?"]
     asked = built.model.requests[1].turns[-1]  # type: ignore[attr-defined]
-    assert asked == UserTurn(RIGHT_LANGUAGE.format(language="Hindi"))
+    assert asked == UserTurn(
+        RIGHT_LANGUAGE.format(language="Hindi", draft="Sure, what's the name on the appointment?")
+    )
     assert done.outcome == "answered"
 
 
