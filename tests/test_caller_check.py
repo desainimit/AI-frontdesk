@@ -180,9 +180,31 @@ async def test_a_wrong_name_is_asked_for_another_way_then_kept_for_the_team() ->
         spoken("en", "name_slowly"),
         spoken("en", "name_noted"),
     ]
-    assert register.await_count == 1 and register.call_args.kwargs == {"unsure": True}
+    assert register.await_count == 1 and register.call_args.kwargs == {"unsure": True, "born": None}
     # A correction goes back to the model, which registers the name again.
     flow, register, session, state = new_caller()
     await flow.register(session, state, RegisterInput(full_name="Kit Bausar"))
     assert await flow.before_turn(session, state, "No, it's Balsar. B A L S A R") is None
     register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_clinic_that_keeps_dates_of_birth_asks_a_new_caller_for_theirs() -> None:
+    from datetime import date
+
+    flow, register, session, state = new_caller()
+    scheduling = session.configuration.scheduling.model_copy(update={"ask_date_of_birth": True})
+    session.configuration = session.configuration.model_copy(update={"scheduling": scheduling})
+    asked = await flow.register(session, state, RegisterInput(full_name="Kit Balsar"))
+    assert asked.status == "date_of_birth_needed"  # type: ignore[attr-defined]
+    # A date no one living was born on is asked again.
+    unclear = await flow.register(
+        session, state, RegisterInput(full_name="Kit Balsar", date_of_birth=date(1850, 1, 1))
+    )
+    assert unclear.status == "date_of_birth_unclear"  # type: ignore[attr-defined]
+    heard = await flow.register(
+        session, state, RegisterInput(full_name="Kit Balsar", date_of_birth=date(1961, 8, 15))
+    )
+    assert heard.status == "name_read_back"  # type: ignore[attr-defined]
+    assert await flow.before_turn(session, state, "Yes, that's right") is None
+    assert register.call_args.kwargs["born"] == date(1961, 8, 15)

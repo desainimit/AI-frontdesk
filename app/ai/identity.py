@@ -94,7 +94,13 @@ class ContactIdentity:
         return patient_id, on_file
 
     async def register(
-        self, session: Session, state: ConversationState, name: str, *, unsure: bool = False
+        self,
+        session: Session,
+        state: ConversationState,
+        name: str,
+        *,
+        unsure: bool = False,
+        born: date | None = None,
     ) -> bool:
         """Add the person as a new patient under the number they are using. `unsure`: the
         caller could not confirm the name as heard, so the team is asked to check it."""
@@ -107,6 +113,7 @@ class ContactIdentity:
                 display_name=name.strip()[:200],
                 phone=session.contact,
                 language=state.language[:10],
+                date_of_birth=born,
             )
             database.add(patient)
             await database.flush()
@@ -166,7 +173,7 @@ class ContactIdentity:
         return None, name.strip()[:200]
 
     async def add_family_member(
-        self, session: Session, state: ConversationState, name: str
+        self, session: Session, state: ConversationState, name: str, *, born: date | None = None
     ) -> UUID | None:
         """The patient an appointment for someone else is booked under: the caller's
         family member of that name, added under the caller's phone when new."""
@@ -193,6 +200,7 @@ class ContactIdentity:
                 phone=phone,
                 language=state.language[:10],
                 contact_patient_id=caller,
+                date_of_birth=born,
             )
             database.add(member)
             await database.flush()

@@ -93,6 +93,28 @@ LISTED_SPECIALTIES = 5
 
 class RegisterInput(ToolInput):
     full_name: str = Field(min_length=2, max_length=120, description="As the person gave it.")
+    date_of_birth: date | None = Field(
+        default=None, description="Only when the clinic asks for it: as they said it."
+    )
+
+
+def plausible_birth(value: date | None) -> bool:
+    """A date someone alive could have been born on."""
+    return value is not None and date(1900, 1, 1) <= value <= datetime.now(UTC).date()
+
+
+def birth_needed(session: Session, value: date | None) -> "Outcome | None":
+    """The clinic asks new patients their date of birth, and this one is missing."""
+    if session.configuration.scheduling.ask_date_of_birth is not True or plausible_birth(value):
+        return None
+    if value is None:
+        return Outcome(
+            status="date_of_birth_needed",
+            next="ask_their_date_of_birth_in_one_short_question_then_call_again_with_it",
+        )
+    return Outcome(
+        status="date_of_birth_unclear", next="read_back_the_date_they_said_and_ask_again"
+    )
 
 
 class ConfirmInput(ToolInput):
@@ -178,6 +200,10 @@ class BookInput(ToolInput):
             "Only when it is for someone else (their child, a parent): that person's name "
             "as said, such as 'Sita Desai', never 'my mother'. Leave out when it is for them."
         ),
+    )
+    patient_date_of_birth: date | None = Field(
+        default=None,
+        description="With patient_name, only when the clinic asks for it: as they said it.",
     )
 
     still_to_book: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
@@ -408,6 +434,10 @@ class AppointmentFlow:
         if not session.contact:
             # No number to file the person under, such as a withheld caller ID.
             return Outcome(status="cannot_register", next="offer_to_take_a_message")
+        needed = birth_needed(session, command.date_of_birth)
+        if needed is not None:
+            return needed
+        identity.pending_birth = command.date_of_birth
         if session.channel != "voice":
             # Typed, so it is as they wrote it.
             return await self._register(session, state, command.full_name)
@@ -427,7 +457,8 @@ class AppointmentFlow:
     async def _register(
         self, session: Session, state: ConversationState, name: str, *, unsure: bool = False
     ) -> Outcome:
-        if not await self.identity.register(session, state, name, unsure=unsure):
+        born = state.identity_state.pending_birth
+        if not await self.identity.register(session, state, name, unsure=unsure, born=born):
             return Outcome(status="cannot_register", next="offer_to_take_a_message")
         state.caller_name = first_name(name) or ""
         if unsure:
@@ -841,6 +872,11 @@ class AppointmentFlow:
                 found = await self.identity.booked_for(session, state, named)
                 # None: the name is the caller's own.
                 for_whom = found[1] if found is not None else None
+                # Someone new to the clinic: their date of birth, when it asks for it.
+                if found is not None and found[0] is None:
+                    needed = birth_needed(session, booking.patient_date_of_birth)
+                    if needed is not None:
+                        return needed
             # The one being booked now is not still to book.
             state.still_to_book = [
                 person.strip()
@@ -878,6 +914,8 @@ class AppointmentFlow:
             params["patient_id"] = str(request.patient_id)
             # Added or found among their family on the yes (before_turn).
             params["patient_name"] = for_whom
+            if not for_whom:
+                params.pop("patient_date_of_birth", None)
             state.appointment_draft = AppointmentDraft(
                 provider_id=provider_id, start_time=selected.starts_at, end_time=selected.ends_at
             )
@@ -1135,8 +1173,14 @@ class AppointmentFlow:
         try:
             if operation.action == "book_appointment":
                 for_whom = params.pop("patient_name", None)
+                born = params.pop("patient_date_of_birth", None)
                 if for_whom:
-                    member = await self.identity.add_family_member(session, state, str(for_whom))
+                    member = await self.identity.add_family_member(
+                        session,
+                        state,
+                        str(for_whom),
+                        born=date.fromisoformat(born) if born else None,
+                    )
                     if member is None:
                         raise NoPatientError()
                     params["patient_id"] = str(member)

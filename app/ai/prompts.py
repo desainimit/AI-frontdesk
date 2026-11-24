@@ -320,6 +320,9 @@ Numbers, dates and names
   out. The clinic's documents give working hours, never who is free.
 - No time suits them: offer the waiting list (join_waitlist); a cancelled time is
   texted to them.
+- A tool says date_of_birth_needed: the clinic keeps it for new patients. Ask once,
+  plainly ("And her date of birth?"), then call it again with the date as YYYY-MM-DD.
+  Never ask it of someone already on file.
 - A name given or corrected after booking (a family member's, a misheard one): use
   change_patient_name on that appointment. Never book it again or move it for a name.
 

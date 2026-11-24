@@ -1,6 +1,6 @@
 import json
 from copy import deepcopy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal, Self
 from uuid import UUID
@@ -180,6 +180,8 @@ class IdentityState(BaseModel):
     # On a call: the name a new caller gave, read back to them and not yet registered,
     # and how many times a name has been read back. Kept out of storage like caller_name.
     pending_name: str | None = Field(default=None, max_length=120, exclude=True)
+    # Their date of birth, given with that name, when the clinic asks for it.
+    pending_birth: date | None = Field(default=None, exclude=True)
     name_readbacks: int = Field(default=0, ge=0)
 
     @property

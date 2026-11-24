@@ -229,6 +229,8 @@ class SchedulingSettings(Section):
     booking_horizon_days: int = Field(default=60, ge=1, le=365)
     cancellation_notice_minutes: int = Field(default=120, ge=0, le=43200)
     rescheduling_enabled: bool = True
+    # New patients (callers, and family they book for) are asked their date of birth.
+    ask_date_of_birth: bool = False
 
 
 def _by_language(values: dict[str, str]) -> dict[str, str]:
