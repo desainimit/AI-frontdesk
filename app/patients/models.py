@@ -17,6 +17,11 @@ class Patient(TenantRecord):
             ["patients.tenant_id", "patients.id"],
             name="fk_patients_contact",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "merged_into_id"],
+            ["patients.tenant_id", "patients.id"],
+            name="fk_patients_merged_into",
+        ),
     )
     display_name: Mapped[str] = mapped_column(String(200))
     phone: Mapped[str] = mapped_column(String(16))
@@ -30,3 +35,6 @@ class Patient(TenantRecord):
     # Someone booked by another patient (a child, a parent) and reached through that
     # patient's phone. A number identifies only the patient who is nobody's family member.
     contact_patient_id: Mapped[UUID | None] = mapped_column(default=None, index=True)
+    # A duplicate merged into another patient: kept for the record, out of lists and
+    # of matching callers by their number.
+    merged_into_id: Mapped[UUID | None] = mapped_column(default=None)

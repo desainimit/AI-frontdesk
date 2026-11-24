@@ -28,6 +28,7 @@ class AuditAction(StrEnum):
     SERVICE_UPDATED = "service_updated"
     PATIENT_UPDATED = "patient_updated"
     PATIENT_CREATED = "patient_created"
+    PATIENT_MERGED = "patient_merged"
     PATIENT_VIEWED = "patient_viewed"
     PATIENTS_VIEWED = "patients_viewed"
     PATIENT_VERIFICATION_UPDATED = "patient_verification_updated"

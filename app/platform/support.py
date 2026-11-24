@@ -57,6 +57,8 @@ SUPPORT_ROUTES: dict[tuple[str, str], Permission | None] = {
     ("GET", "/api/v1/services"): Permission.DIRECTORY_READ,
     ("POST", "/api/v1/services"): Permission.DIRECTORY_WRITE,
     ("PUT", "/api/v1/services/{service_id}"): Permission.DIRECTORY_WRITE,
+    ("GET", "/api/v1/patients/duplicates"): Permission.PATIENT_READ,
+    ("POST", "/api/v1/patients/{patient_id}/merge"): Permission.PATIENT_WRITE,
     ("PUT", "/api/v1/patients/{patient_id}"): Permission.PATIENT_WRITE,
     ("GET", "/api/v1/patients"): Permission.PATIENT_READ,
     ("POST", "/api/v1/patients"): Permission.PATIENT_WRITE,

@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -54,6 +55,12 @@ class Appointment(TenantRecord):
             where=text("status = 'booked'"),
             name="ex_appointments_patient_overlap",
             using="gist",
+        ),
+        Index(
+            "ix_appointments_series",
+            "tenant_id",
+            "series_id",
+            postgresql_where=text("series_id IS NOT NULL"),
         ),
     )
     provider_id: Mapped[UUID]

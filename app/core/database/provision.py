@@ -239,7 +239,8 @@ async def provision_runtime_role(settings: Settings) -> None:
             )
             await connection.exec_driver_sql(
                 "GRANT UPDATE (display_name, phone, email, language, sms_opt_out, "
-                f"date_of_birth, account_identifier, updated_at) ON patients TO {quoted_role}"
+                "date_of_birth, account_identifier, contact_patient_id, merged_into_id, "
+                f"updated_at) ON patients TO {quoted_role}"
             )
             await connection.exec_driver_sql(
                 f"REVOKE ALL ON idempotency_records, outbox_events FROM {quoted_role}"

@@ -50,6 +50,7 @@ class ContactIdentity:
                         Patient.phone == session.contact,
                         # A child or parent booked under this number is not the caller.
                         Patient.contact_patient_id.is_(None),
+                        Patient.merged_into_id.is_(None),
                     )
                     .limit(2)
                 )
@@ -164,7 +165,11 @@ class ContactIdentity:
             return None
         family = await database.execute(
             select(Patient.id, Patient.display_name)
-            .where(Patient.tenant_id == session.tenant_id, Patient.contact_patient_id == caller)
+            .where(
+                Patient.tenant_id == session.tenant_id,
+                Patient.contact_patient_id == caller,
+                Patient.merged_into_id.is_(None),
+            )
             .order_by(Patient.created_at)
         )
         for patient_id, on_file in family:

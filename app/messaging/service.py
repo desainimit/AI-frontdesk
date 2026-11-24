@@ -146,7 +146,11 @@ class InboundTexts:
                 known = (
                     await session.scalars(
                         select(Patient.id)
-                        .where(Patient.tenant_id == tenant_id, Patient.phone == sender)
+                        .where(
+                            Patient.tenant_id == tenant_id,
+                            Patient.phone == sender,
+                            Patient.merged_into_id.is_(None),
+                        )
                         .limit(2)
                     )
                 ).all()

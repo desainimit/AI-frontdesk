@@ -44,6 +44,8 @@ from app.locations.schemas import CreateLocation, LocationView
 from app.locations.service import LocationService
 from app.patients.schemas import (
     CreatePatient,
+    LikelyDuplicate,
+    MergePatients,
     PatientView,
     UpdatePatient,
     UpdatePatientVerification,
@@ -155,6 +157,24 @@ async def list_patients(
         context, limit + 1, offset, q
     )
     return page(rows, limit, offset)
+
+
+@router.get("/patients/duplicates")
+async def likely_duplicate_patients(
+    context: Context, database: DatabaseDependency
+) -> list[LikelyDuplicate]:
+    """Pairs of patients who are probably one person, to merge."""
+    return list(await PatientService(UnitOfWork(database.session_factory)).duplicates(context))
+
+
+@router.post("/patients/{patient_id}/merge")
+async def merge_patients(
+    patient_id: UUID, command: MergePatients, context: Context, database: DatabaseDependency
+) -> PatientView:
+    """Move everything of `duplicate_id` onto this patient."""
+    return await PatientService(UnitOfWork(database.session_factory)).merge(
+        context, patient_id, command
+    )
 
 
 @router.get("/patients/{patient_id}")

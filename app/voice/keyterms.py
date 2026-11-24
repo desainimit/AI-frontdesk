@@ -107,7 +107,11 @@ async def expected_callers(
             if caller_number:
                 rows = await session.execute(
                     select(Patient.display_name, Patient.language, Patient.contact_patient_id)
-                    .where(Patient.tenant_id == tenant_id, Patient.phone == caller_number)
+                    .where(
+                        Patient.tenant_id == tenant_id,
+                        Patient.phone == caller_number,
+                        Patient.merged_into_id.is_(None),
+                    )
                     .limit(5)
                 )
                 on_number = [(name, spoken, contact) for name, spoken, contact in rows.tuples()]

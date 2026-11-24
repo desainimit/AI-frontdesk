@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,6 +52,8 @@ class PatientView(BaseModel):
     # who that is. Empty for everyone else.
     contact_patient_id: UUID | None = None
     contact_name: str | None = None
+    # Merged into this patient; it has their visits now.
+    merged_into_id: UUID | None = None
 
 
 class UpdatePatientVerification(BaseModel):
@@ -61,3 +64,19 @@ class UpdatePatientVerification(BaseModel):
     account_identifier: str | None = Field(
         default=None, min_length=4, max_length=64, pattern=r"^[A-Za-z0-9._-]+$"
     )
+
+
+class MergePatients(BaseModel):
+    """Move everything of `duplicate_id` onto this patient; the duplicate is set aside."""
+
+    model_config = ConfigDict(extra="forbid")
+    duplicate_id: UUID
+
+
+class LikelyDuplicate(BaseModel):
+    """Two patients who are probably one person."""
+
+    patients: list[PatientView]
+    # same_phone: the same number and a matching name; same_birth: the same name and
+    # date of birth on different numbers.
+    reason: Literal["same_phone", "same_birth"]

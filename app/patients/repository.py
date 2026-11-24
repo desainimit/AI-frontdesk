@@ -14,6 +14,11 @@ class PatientRepository(ScopedRepository[Patient]):
     def __init__(self, session: AsyncSession, context: RequestContext) -> None:
         super().__init__(Patient, session, context)
 
+    @property
+    def session(self) -> AsyncSession:
+        """For moving a merged patient's records, across tables, in this transaction."""
+        return self._session
+
     async def display_names(self, ids: set[UUID]) -> dict[UUID, str]:
         if not ids:
             return {}
