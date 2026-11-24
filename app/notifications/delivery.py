@@ -58,6 +58,7 @@ class _Claimed:
     attempts: int
     lease: UUID
     messaging_service: str | None = None
+    via: str = "sms"
 
 
 class MessageDelivery:
@@ -113,6 +114,7 @@ class MessageDelivery:
                 row.attempts,
                 lease,
                 row.messaging_service,
+                row.via,
             )
 
     async def _send_email(self, message: _Claimed) -> None:
@@ -142,12 +144,14 @@ class MessageDelivery:
             raise NotConfiguredError()
         if not message.sender and not message.messaging_service:
             raise NotConfiguredError()
-        data = {"To": message.recipient, "Body": message.body}
-        if message.messaging_service:
+        # On WhatsApp, the same numbers with Twilio's "whatsapp:" in front.
+        prefix = "whatsapp:" if message.via == "whatsapp" else ""
+        data = {"To": prefix + message.recipient, "Body": message.body}
+        if message.messaging_service and not prefix:
             # Twilio picks the registered sender (a DLT header, a short code) itself.
             data["MessagingServiceSid"] = message.messaging_service
         else:
-            data["From"] = message.sender or ""
+            data["From"] = prefix + (message.sender or "")
         base = self._settings.telephony_public_base_url
         if base:
             # Twilio says here whether the text reached the phone.

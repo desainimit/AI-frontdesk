@@ -116,6 +116,9 @@ from app.voice.usage import (
     text_row,
 )
 
+# Twilio's mark on a WhatsApp number ("whatsapp:+919812345678").
+WHATSAPP = "whatsapp:"
+
 router = APIRouter(tags=["telephony"])
 logger = logging.getLogger(__name__)
 
@@ -320,10 +323,9 @@ async def authenticate_for_number(
     """Authenticate a webhook routed by destination number."""
     app: FastAPI = request.app
     tenant_id: UUID | None = None
-    if tenant_resolver(app) is not None and re.fullmatch(
-        r"\+[1-9][0-9]{7,14}", params.get("To", "")
-    ):
-        tenant_id = await service.tenant_for_number(params["To"])
+    number = params.get("To", "").removeprefix(WHATSAPP)
+    if tenant_resolver(app) is not None and re.fullmatch(r"\+[1-9][0-9]{7,14}", number):
+        tenant_id = await service.tenant_for_number(number)
     try:
         return await authenticate_form(
             request, params, await tenant_candidates(app, tenant_id), text=text
@@ -373,13 +375,18 @@ async def incoming_text(request: Request, database: DatabaseDependency) -> Respo
     service = CallService(database.session_factory)
     credentials = await authenticate_for_number(request, service, params, text=True)
     to, sender = params.get("To", ""), params.get("From", "")
+    # A WhatsApp message to the clinic's WhatsApp sender: the same numbers, prefixed.
+    via: Literal["sms", "whatsapp"] = (
+        "whatsapp" if to.startswith(WHATSAPP) and sender.startswith(WHATSAPP) else "sms"
+    )
+    to, sender = to.removeprefix(WHATSAPP), sender.removeprefix(WHATSAPP)
     if not re.fullmatch(E164, to) or not re.fullmatch(E164, sender):
         raise HTTPException(400, "Invalid number")
     tenant_id = await service.tenant_for_number(to)
     if tenant_id is None:
         raise HTTPException(404, "Unknown number")
     received = await InboundTexts(database.session_factory).receive(
-        tenant_id, to, sender, params.get("Body", ""), params["MessageSid"]
+        tenant_id, to, sender, params.get("Body", ""), params["MessageSid"], via
     )
     # Twilio bills a text received too, by segment; a repeat delivery is kept once.
     segments = params.get("NumSegments", "")

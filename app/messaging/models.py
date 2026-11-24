@@ -30,6 +30,7 @@ class Conversation(TenantRecord):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_conversations_tenant_id"),
         CheckConstraint("channel IN ('sms', 'test')", name="channel_allowed"),
+        CheckConstraint("via IN ('sms', 'whatsapp')", name="via_allowed"),
         CheckConstraint("handler IN ('assistant', 'staff')", name="handler_allowed"),
         CheckConstraint("status IN ('open', 'closed')", name="status_allowed"),
         Index(
@@ -68,6 +69,10 @@ class Conversation(TenantRecord):
     unread: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     pending_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How the patient last wrote: by SMS or on WhatsApp; answered the same way while
+    # WhatsApp allows it (24 hours after their last WhatsApp message), else by SMS.
+    via: Mapped[str] = mapped_column(String(10), default="sms", server_default="sms")
+    whatsapp_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ConversationMessage(TenantRecord):

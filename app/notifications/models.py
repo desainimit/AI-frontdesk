@@ -34,6 +34,7 @@ class OutboundMessage(TenantRecord):
             name="fk_outbound_messages_appointment",
         ),
         CheckConstraint("channel IN ('sms', 'email')", name="channel_allowed"),
+        CheckConstraint("via IN ('sms', 'whatsapp')", name="via_allowed"),
         CheckConstraint(
             "status IN ('queued', 'sending', 'sent', 'failed', 'cancelled')", name="status_allowed"
         ),
@@ -65,5 +66,7 @@ class OutboundMessage(TenantRecord):
     # The clinic's Messaging Service (an Indian DLT sender ID, a short code): sent
     # through it instead of from `sender` when set.
     messaging_service: Mapped[str | None] = mapped_column(String(34))
+    # A text: by SMS, or on WhatsApp (a reply in a WhatsApp thread).
+    via: Mapped[str] = mapped_column(String(10), default="sms", server_default="sms")
     appointment_id: Mapped[UUID | None]
     dedupe_key: Mapped[str] = mapped_column(String(120))

@@ -38,6 +38,7 @@ class MessageRepository:
         sender: str | None = None,
         available_at: datetime | None = None,
         appointment_id: UUID | None = None,
+        via: str = "sms",
     ) -> UUID | None:
         """Queue a message once: the same `dedupe_key` again changes nothing.
 
@@ -53,10 +54,11 @@ class MessageRepository:
             "body": body,
             "appointment_id": appointment_id,
             "dedupe_key": dedupe_key,
+            "via": via,
         }
         if available_at is not None:
             values["available_at"] = available_at
-        if channel == "sms":
+        if channel == "sms" and via == "sms":
             from app.settings.store import load_settings
 
             service = (await load_settings(self._session, self._tenant_id)).notifications

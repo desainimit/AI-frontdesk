@@ -72,9 +72,27 @@ class StaffText(BaseModel):
     body: str = Field(min_length=1, max_length=MAX_TEXT)
 
 
+# How long after a patient's WhatsApp message the clinic may answer there freely;
+# later, a reply goes by SMS (WhatsApp needs an approved template then).
+WHATSAPP_WINDOW = timedelta(hours=24)
+
+
+def reply_via(conversation: "Conversation", now: datetime) -> str:
+    """WhatsApp while the thread runs there and the window is open; SMS otherwise."""
+    if (
+        conversation.via == "whatsapp"
+        and conversation.whatsapp_until is not None
+        and conversation.whatsapp_until > now
+    ):
+        return "whatsapp"
+    return "sms"
+
+
 class ConversationView(BaseModel):
     id: UUID
     contact: str | None
+    # How the patient last wrote: "sms" or "whatsapp".
+    via: str = "sms"
     patient_id: UUID | None
     patient_name: str | None
     handler: str
@@ -118,7 +136,13 @@ class InboundTexts:
         self._sessions = sessions
 
     async def receive(
-        self, tenant_id: UUID, clinic_number: str, sender: str, body: str, sid: str
+        self,
+        tenant_id: UUID,
+        clinic_number: str,
+        sender: str,
+        body: str,
+        sid: str,
+        via: Literal["sms", "whatsapp"] = "sms",
     ) -> Received:
         """Keep an incoming text once, however often the phone service delivers it."""
         word = body.strip().upper()
@@ -185,6 +209,10 @@ class InboundTexts:
             now: datetime = stored[0]
             conversation.status = "open"
             conversation.clinic_number = clinic_number
+            # Answered the way they wrote; WhatsApp allows free replies for a day.
+            conversation.via = via
+            if via == "whatsapp":
+                conversation.whatsapp_until = now + WHATSAPP_WINDOW
             conversation.last_message_at = now
             conversation.last_preview = body[:160]
             conversation.unread += 1
@@ -449,6 +477,7 @@ async def _send(
             sender=conversation.clinic_number,
             body=body,
             dedupe_key=f"conversation:{message_id}",
+            via=reply_via(conversation, datetime.now(UTC)),
         )
     session.add(
         ConversationMessage(
@@ -640,6 +669,7 @@ def _view(
 ) -> ConversationView:
     return ConversationView(
         id=conversation.id,
+        via=conversation.via,
         contact=conversation.contact,
         patient_id=conversation.patient_id,
         patient_name=patient_name,
