@@ -210,3 +210,57 @@ async def test_a_written_summary_replaces_the_quote_and_its_cost_is_kept(
         assert len(seen) == 1
     finally:
         await worker_db.close()
+
+
+async def test_a_caller_who_hung_up_without_a_word_is_called_back(
+    tenancy: TenancyFixture,
+) -> None:
+    """A missed call: a ticket to call them back, and, for a clinic that turned it on, a
+    text from the number they called. Once a day per number."""
+    from app.tickets.models import Ticket
+
+    number, caller = "+1" + str(uuid4().int)[:10], "+919800000009"
+    async with tenancy.admin.begin() as session:
+        session.add(PhoneNumber(tenant_id=tenancy.a.tenant_id, number=number))
+    owner = tenancy.context(tenancy.a)
+    settings = SettingsService(tenancy.database.session_factory)
+    notifications = (await settings.get(owner)).settings.notifications.model_dump(mode="json")
+    notifications["missed_call_text_enabled"] = True
+    await settings.save(owner, SettingsSection.NOTIFICATIONS, notifications)
+
+    calls = CallService(tenancy.database.session_factory)
+    worker_settings = tenancy.settings.model_copy(
+        update={"database_url": tenancy.settings.worker_database_url}
+    )
+    worker_db = Database(worker_settings)
+    try:
+        activities = WorkflowActivities(worker_db.session_factory)
+        for _ in range(2):
+            context = await calls.receive(number, "CA" + uuid4().hex, uuid4(), caller=caller)
+            state = ConversationStateManager.create_initial_state(
+                context.call_id, context.tenant_id, context.provider_call_id
+            )
+            state.append_transcript_turn("agent", "Thank you for calling. How may I help?")
+            await calls.finish(
+                context, "completed", "stream_stopped", post_call_input=PostCallInput.capture(state)
+            )
+            request = WorkflowRequest(str(context.tenant_id), str(context.call_id))
+            assert await activities.record_post_call(request) == "recorded"
+    finally:
+        await worker_db.close()
+    async with tenancy.admin.begin() as session:
+        await set_tenant_scope(session, tenancy.a.tenant_id)
+        tickets = (
+            await session.scalars(
+                select(Ticket).where(Ticket.contact == caller, Ticket.category == "missed_call")
+            )
+        ).all()
+        texts = (
+            await session.scalars(
+                select(OutboundMessage).where(
+                    OutboundMessage.recipient == caller, OutboundMessage.kind == "missed_call"
+                )
+            )
+        ).all()
+    assert len(tickets) == 1 and len(texts) == 1
+    assert texts[0].sender == number and "missed your call" in texts[0].body

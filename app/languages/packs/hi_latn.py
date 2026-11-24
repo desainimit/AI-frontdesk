@@ -46,6 +46,7 @@ PACK = LanguagePack(
         "feedback_text": "{clinic} aane ke liye dhanyavaad, {name}. Aapki visit kaisi rahi? 1 (kharab) se 5 (bahut achhi) tak koi number bhejein.",
         "feedback_review": "Dhanyavaad, yeh sunkar bahut achha laga! Agar ek minute ho, to aapka review doosron ki madad karega: {link}",
         "feedback_thanks": "Dhanyavaad, yeh sunkar bahut achha laga!",
+        "missed_call_text": "Maaf kijiye, {clinic} mein aapka call chhoot gaya. Yahan reply karein, hamari receptionist aapki madad karegi, ya hum aapko wapas call karenge.",
         "feedback_sorry": "Batane ke liye dhanyavaad, aur humein afsos hai ki anubhav behtar nahi raha. Clinic se koi aapse sampark karega.",
         "asked_not_free": "{time} ka time khaali nahi hai.",
         "name_changed": "Ho gaya, {time} ki appointment ab {name} ke naam par hai.",

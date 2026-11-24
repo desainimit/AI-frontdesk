@@ -258,6 +258,9 @@ class NotificationSettings(Section):
     feedback_enabled: bool = False
     feedback_hours_after: int = Field(default=2, ge=1, le=48)
     review_link: str = Field(default="", max_length=500, pattern=r"^(https://\S+)?$")
+    # Someone rang and hung up before saying anything: text them that the clinic missed
+    # them and that they can reply there. (The team always gets a call-back ticket.)
+    missed_call_text_enabled: bool = False
     confirmation_text: str = Field(min_length=1, max_length=1000)
     reminder_text: str = Field(min_length=1, max_length=1000)
     cancellation_text: str = Field(

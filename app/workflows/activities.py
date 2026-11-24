@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.models import SUMMARY_OUTCOME, AiTurn
-from app.calls.models import Call
+from app.calls.models import Call, PhoneNumber
 from app.conversation.redaction import redact_transcript
 from app.core.database.rls import set_tenant_scope
 from app.events.store import verify_worker_role
@@ -19,6 +19,7 @@ from app.postcall.models import CallTranscript, PostCallReport
 from app.postcall.schemas import PostCallInput, analyze_post_call
 from app.tickets.service import open_ticket
 from app.workflows.intent import WorkflowRequest
+from app.workflows.missed import follow_up_missed_call, was_missed
 
 logger = logging.getLogger(__name__)
 
@@ -51,9 +52,9 @@ class WorkflowActivities:
             await set_tenant_scope(session, tenant_id)
             call = (
                 await session.execute(
-                    select(Call.status, Call.ended_at).where(
-                        Call.tenant_id == tenant_id, Call.id == call_id
-                    )
+                    select(Call.status, Call.ended_at, Call.caller_number, PhoneNumber.number)
+                    .join(PhoneNumber, PhoneNumber.id == Call.phone_number_id, isouter=True)
+                    .where(Call.tenant_id == tenant_id, Call.id == call_id)
                 )
             ).one_or_none()
             if call is None or call.ended_at is None:
@@ -73,6 +74,7 @@ class WorkflowActivities:
                 )
             )
             status, ended_at = call.status, call.ended_at
+            caller, line = call.caller_number, call.number
         if done is not None:
             return "recorded"
         # Asked of the model with no transaction open: it may take seconds.
@@ -149,4 +151,6 @@ class WorkflowActivities:
                     call_id=call_id,
                     dedupe_key=f"call:{call_id}:follow-up",
                 )
+            if inserted is not None and caller and was_missed(snapshot):
+                await follow_up_missed_call(session, tenant_id, call_id, caller, line, ended_at)
             return "recorded"

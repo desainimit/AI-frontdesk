@@ -46,6 +46,7 @@ PACK = LanguagePack(
         "feedback_text": "Merci de votre visite chez {clinic}, {name}. Comment s'est passée votre consultation ? Répondez par un chiffre de 1 (mauvais) à 5 (excellent).",
         "feedback_review": "Merci, cela nous fait très plaisir ! Si vous avez une minute, un avis aide d'autres personnes à nous trouver : {link}",
         "feedback_thanks": "Merci, cela nous fait très plaisir !",
+        "missed_call_text": "Désolés d'avoir manqué votre appel à {clinic}. Répondez ici et notre accueil vous aidera, ou nous vous rappellerons.",
         "feedback_sorry": "Merci de nous l'avoir dit, et nous sommes désolés que cela n'ait pas été mieux. Quelqu'un du cabinet va vous contacter.",
         "asked_not_free": "{time} n'est pas libre.",
         "name_changed": "C'est fait, le rendez-vous {time} est maintenant au nom de {name}.",

@@ -117,7 +117,8 @@ async def provision_worker(settings: Settings) -> None:
             )
             await connection.exec_driver_sql(
                 "GRANT SELECT (id, tenant_id, status, ended_at, started_at, created_at, "
-                f"received_frames, sent_frames) ON calls TO {quoted}"
+                "received_frames, sent_frames, caller_number, phone_number_id) "
+                f"ON calls TO {quoted}"
             )
             await connection.exec_driver_sql(
                 f"GRANT SELECT (id, tenant_id, version, status, starts_at) "
@@ -207,6 +208,11 @@ async def provision_worker(settings: Settings) -> None:
             await connection.exec_driver_sql(
                 f"CREATE POLICY usage_ledger ON call_usage TO {quoted} "
                 "USING (true) WITH CHECK (true)"
+            )
+            # A missed caller who asked for no texts is not texted (app/workflows/missed).
+            await connection.exec_driver_sql(f"REVOKE ALL ON patients FROM {quoted}")
+            await connection.exec_driver_sql(
+                f"GRANT SELECT (id, tenant_id, phone, sms_opt_out) ON patients TO {quoted}"
             )
             # Which numbers each clinic rents, and on whose account; nothing else of them.
             await connection.exec_driver_sql(f"REVOKE ALL ON phone_numbers FROM {quoted}")
