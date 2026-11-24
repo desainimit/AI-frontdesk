@@ -28,6 +28,7 @@ PACK = LanguagePack(
         "access_denied": "L'accès n'a pas pu être confirmé. Contactez l'accueil.",
         "identified": "L'accès autorisé par l'accueil est actif pour cet appel.",
         "identity_required": "Demandez un code d'accès pour cet appel à l'accueil après vérification.",
+        "not_this_doctor": "Ah, ce médecin ne fait pas ce type de consultation. Je regarde avec un autre médecin ?",
         "slot_unavailable": "Ce créneau n'est plus disponible. Choisissez une autre heure.",
         "appointment_unavailable": "Ce rendez-vous ne peut pas être modifié. Contactez l'accueil.",
         "new_slot_unavailable": "Le nouveau créneau est indisponible. Choisissez une autre heure.",

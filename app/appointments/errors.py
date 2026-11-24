@@ -21,6 +21,11 @@ class TooLateToChangeError(ConflictError):
     public_message = "It is too close to the appointment to change it. Please call the clinic."
 
 
+class NotThisDoctorError(ConflictError):
+    code = "not_this_doctor"
+    public_message = "This doctor does not do that kind of appointment. Choose another doctor."
+
+
 class PastTimeError(ApplicationError):
     status_code = 422
     code = "past_time"

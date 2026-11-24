@@ -28,6 +28,7 @@ PACK = LanguagePack(
         "access_denied": "Der Zugriff konnte nicht bestätigt werden. Bitte wenden Sie sich an den Empfang.",
         "identified": "Der vom Empfang genehmigte Zugriff ist für diesen Anruf aktiv.",
         "identity_required": "Bitte lassen Sie sich nach der Überprüfung vom Empfang einen Zugangscode geben.",
+        "not_this_doctor": "Ah, diese Ärztin oder dieser Arzt macht diese Art Termin nicht. Soll ich bei jemand anderem schauen?",
         "slot_unavailable": "Dieser Termin ist nicht mehr verfügbar. Bitte wählen Sie eine andere Uhrzeit.",
         "appointment_unavailable": "Dieser Termin kann nicht geändert werden. Bitte wenden Sie sich an den Empfang.",
         "new_slot_unavailable": "Der neue Termin ist nicht verfügbar. Bitte wählen Sie eine andere Uhrzeit.",

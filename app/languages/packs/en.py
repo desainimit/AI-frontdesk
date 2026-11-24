@@ -14,6 +14,7 @@ PACK = LanguagePack(
         "access_denied": "Access could not be confirmed. Please contact reception.",
         "identified": "Reception-authorized access is active for this call.",
         "identity_required": "Please obtain a call access code from reception after verification.",
+        "not_this_doctor": "Ah, that doctor doesn't do this kind of visit. Shall I look with another doctor?",
         "slot_unavailable": "Ah, that time's just been taken. Want to pick another one?",
         "appointment_unavailable": "Sorry, I can't change that one myself. The front desk can sort it out for you.",
         "new_slot_unavailable": "Ah, that new time's gone. Want to pick another one?",

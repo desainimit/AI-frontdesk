@@ -1191,6 +1191,7 @@ class AppointmentFlow:
                 "stale_appointment": "appointment_unavailable",
                 "appointment_state_conflict": "appointment_unavailable",
                 "too_late_to_change": "appointment_unavailable",
+                "not_this_doctor": "not_this_doctor",
             }.get(error.code, "unavailable")
             message = (
                 error.public_message

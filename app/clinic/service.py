@@ -19,7 +19,7 @@ from app.clinic.schemas import (
     WeeklySchedule,
 )
 from app.core.database.unit_of_work import Transaction, UnitOfWork
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import ConflictError, NotFoundError, ValidationFailedError
 
 
 class NameTakenError(ConflictError):
@@ -45,6 +45,13 @@ class ClinicService:
         require_permission(context, Permission.DIRECTORY_WRITE)
         try:
             async with self._uow.transaction(context) as tx:
+                # Only this clinic's doctors, each once.
+                command.provider_ids = list(dict.fromkeys(command.provider_ids))
+                for provider_id in command.provider_ids:
+                    if await tx.providers.get(provider_id) is None:
+                        raise ValidationFailedError(
+                            [("provider_ids", "Choose doctors of this clinic.")]
+                        )
                 if identity is None:
                     row = Service(tenant_id=context.tenant_id, **command.model_dump())
                     tx.schedule.add(row)

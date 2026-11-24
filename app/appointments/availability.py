@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from app.appointments.commands import SlotQuery
+from app.appointments.errors import NotThisDoctorError
 from app.appointments.schemas import Slot
 from app.appointments.slots import available_slots
 from app.auth.context import ActorType, RequestContext
@@ -12,14 +13,20 @@ from app.settings.schemas import ClinicConfiguration
 
 
 async def appointment_minutes(
-    tx: Transaction, settings: ClinicConfiguration, service_id: UUID | None
+    tx: Transaction,
+    settings: ClinicConfiguration,
+    service_id: UUID | None,
+    provider_id: UUID | None = None,
 ) -> int:
-    """How long an appointment of this type lasts; the clinic's usual length without one."""
+    """How long an appointment of this type lasts; the clinic's usual length without one.
+    A type only some doctors do is refused for anyone else."""
     if service_id is None:
         return settings.scheduling.default_appointment_minutes
     service = await tx.schedule.service(service_id)
     if service is None or not service.is_active:
         raise NotFoundError()
+    if provider_id is not None and service.provider_ids and provider_id not in service.provider_ids:
+        raise NotThisDoctorError()
     return service.duration_minutes
 
 
@@ -71,7 +78,11 @@ class AvailabilityService:
         found: dict[UUID, list[Slot]] = {}
         async with self._uow.transaction(context) as tx:
             for provider_id in provider_ids:
-                slots = await self._slots(context, tx, provider_id, query, service_id)
+                try:
+                    slots = await self._slots(context, tx, provider_id, query, service_id)
+                except NotThisDoctorError:
+                    # They do not do this kind of visit: not one of the doctors to ask.
+                    continue
                 if slots is not None:
                     found[provider_id] = slots
         return found
@@ -88,7 +99,7 @@ class AvailabilityService:
         calendar = await tx.schedule.calendar(provider_id, settings)
         if calendar is None:
             return None
-        minutes = await appointment_minutes(tx, settings, service_id)
+        minutes = await appointment_minutes(tx, settings, service_id, provider_id)
         earliest, latest = booking_window(context, settings, datetime.now(UTC))
         starts_at = max(query.starts_at, earliest)
         ends_at = min(query.ends_at, latest) if latest else query.ends_at

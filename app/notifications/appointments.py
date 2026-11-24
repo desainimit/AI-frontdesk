@@ -136,5 +136,5 @@ async def queue_recall(tx: Transaction, entity: Appointment, seen_at: datetime) 
         body=spoken(language, "recall_text", name=name, clinic=settings.clinic.name)[:SMS_LIMIT],
         available_at=seen_at + timedelta(days=days),
         appointment_id=entity.id,
-        dedupe_key=f"recall:{entity.id}:{int(seen_at.timestamp())}",
+        dedupe_key=f"recall:{entity.id}:{int(seen_at.timestamp() * 1_000_000)}",
     )

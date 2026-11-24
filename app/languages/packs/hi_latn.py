@@ -28,6 +28,7 @@ PACK = LanguagePack(
         "access_denied": "Access confirm nahi ho saka. Kripya reception se baat karein.",
         "identified": "Is call ke liye reception-authorized access active hai.",
         "identity_required": "Verification ke baad reception se call access code lein.",
+        "not_this_doctor": "Arre, yeh doctor is tarah ki visit nahi karte. Kya main kisi aur doctor ke saath dekhoon?",
         "slot_unavailable": "Yeh slot ab available nahi hai. Kripya doosra time chunein.",
         "appointment_unavailable": "Yeh appointment change nahi ho sakti. Reception se baat karein.",
         "new_slot_unavailable": "Naya slot available nahi hai. Kripya doosra time chunein.",

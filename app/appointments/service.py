@@ -299,7 +299,7 @@ class AppointmentService:
         if starts_at < earliest or (latest is not None and starts_at > latest):
             raise SlotUnavailableError()
         ends_at = calendar.require_bookable(
-            starts_at, await appointment_minutes(tx, settings, service_id)
+            starts_at, await appointment_minutes(tx, settings, service_id, provider_id)
         )
         if await tx.schedule.calendar_busy(provider_id, starts_at, ends_at):
             raise SlotUnavailableError()

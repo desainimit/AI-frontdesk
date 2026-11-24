@@ -16,6 +16,8 @@ class ServiceCommand(_Command):
     is_active: bool = True
     # After a visit of this type is marked seen, the patient is texted to come back.
     recall_after_days: int | None = Field(default=None, ge=7, le=730, examples=[180])
+    # The doctors who do this; empty means every doctor.
+    provider_ids: list[UUID] = Field(default_factory=list[UUID], max_length=100)
 
 
 class ServiceView(BaseModel):
@@ -26,6 +28,7 @@ class ServiceView(BaseModel):
     duration_minutes: int
     is_active: bool
     recall_after_days: int | None = None
+    provider_ids: list[UUID] = []
 
 
 class ScheduleWindow(_Command):

@@ -162,7 +162,7 @@ async def clinic_directory(
                 .limit(MAX_LISTED)
             )
             services = await session.execute(
-                select(Service.id, Service.name, Service.duration_minutes)
+                select(Service.id, Service.name, Service.duration_minutes, Service.provider_ids)
                 .where(Service.tenant_id == tenant_id, Service.is_active.is_(True))
                 .order_by(Service.name)
                 .limit(MAX_LISTED)
@@ -187,7 +187,17 @@ async def clinic_directory(
                     for row in providers
                 ],
                 [
-                    {"id": str(row.id), "name": row.name, "minutes": row.duration_minutes}
+                    {
+                        "id": str(row.id),
+                        "name": row.name,
+                        "minutes": row.duration_minutes,
+                        # Only these doctors do it; without it, any doctor does.
+                        **(
+                            {"only_doctor_ids": [str(id) for id in row.provider_ids]}
+                            if row.provider_ids
+                            else {}
+                        ),
+                    }
                     for row in services
                 ],
                 locations,

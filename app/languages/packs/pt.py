@@ -28,6 +28,7 @@ PACK = LanguagePack(
         "access_denied": "Não foi possível confirmar o acesso. Entre em contato com a recepção.",
         "identified": "O acesso autorizado pela recepção está ativo para esta ligação.",
         "identity_required": "Após a verificação, solicite à recepção um código de acesso para esta ligação.",
+        "not_this_doctor": "Ah, esse médico não faz esse tipo de consulta. Quer que eu procure com outro médico?",
         "slot_unavailable": "Esse horário não está mais disponível. Escolha outro.",
         "appointment_unavailable": "Não é possível alterar esse agendamento. Entre em contato com a recepção.",
         "new_slot_unavailable": "O novo horário não está disponível. Escolha outro.",

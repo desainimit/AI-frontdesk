@@ -10,8 +10,11 @@ from sqlalchemy import (
     String,
     Time,
     UniqueConstraint,
+    Uuid,
+    text,
     true,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.domain import TenantRecord
@@ -36,6 +39,10 @@ class Service(TenantRecord):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # Patients seen for this are texted to come back after this many days.
     recall_after_days: Mapped[int | None] = mapped_column(Integer, default=None)
+    # The doctors who do it; empty is every doctor.
+    provider_ids: Mapped[list[UUID]] = mapped_column(
+        ARRAY(Uuid()), default=list, server_default=text("'{}'::uuid[]")
+    )
 
 
 class ProviderSchedule(TenantRecord):
