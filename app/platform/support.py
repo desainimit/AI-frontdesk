@@ -108,6 +108,7 @@ SUPPORT_ROUTES: dict[tuple[str, str], Permission | None] = {
     ("GET", "/api/v1/calls/{call_id}/turns"): Permission.CALL_READ,
     ("GET", "/api/v1/calls/{call_id}/live"): Permission.CALL_READ,
     ("GET", "/api/v1/analytics/assistant"): Permission.CALL_READ,
+    ("GET", "/api/v1/analytics/outcomes"): Permission.CALL_READ,
     ("GET", "/api/v1/analytics/visits"): Permission.APPOINTMENT_READ,
     ("GET", "/api/v1/analytics/calls"): Permission.CALL_READ,
     ("GET", "/api/v1/integration-providers"): Permission.INTEGRATION_READ,

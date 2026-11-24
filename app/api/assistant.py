@@ -17,12 +17,16 @@ from app.ai.runtime import AssistantRuntime
 from app.api.dependencies import get_resources
 from app.api.tenancy import Context, Cursor, DatabaseDependency, Limit, Search
 from app.appointments.models import Appointment
+from app.audit.events import AuditAction
+from app.audit.models import AuditEvent
+from app.auth.context import ActorType
 from app.auth.policies import Permission, require_permission
 from app.calls.models import Call
 from app.core.database.pages import Page, decode_cursor, page
 from app.core.database.unit_of_work import enter_tenant_scope
 from app.core.errors import NotFoundError
 from app.core.security.rate_limit import enforce_rate_limit
+from app.messaging.models import ConversationMessage
 from app.messaging.service import (
     ConversationDetail,
     ConversationService,
@@ -31,6 +35,7 @@ from app.messaging.service import (
 )
 from app.messaging.test_chat import TOOL_LABELS, ChatMessage, TestChat
 from app.settings.store import load_settings
+from app.tickets.models import Ticket
 from app.tickets.service import (
     NewTicket,
     TicketCounts,
@@ -333,6 +338,111 @@ async def visit_outcomes(
             )
             for row in rows
         ]
+
+
+class OutcomeSummary(BaseModel):
+    """What the receptionist achieved in a period, for the clinic's owner."""
+
+    calls: int
+    # Calls in which an appointment was booked, and the share of calls that is.
+    calls_with_booking: int
+    booking_rate: float | None
+    # Calls passed to the team (a ticket from the call).
+    calls_to_team: int
+    average_call_seconds: float | None
+    # Text conversations the receptionist answered in.
+    text_conversations: int
+    # Appointments booked by the receptionist, on calls and in texts.
+    booked_by_receptionist: int
+    # Of appointments in the period marked seen or not come: the share who came.
+    attended: int
+    no_show: int
+    attended_rate: float | None
+
+
+def _share(part: int, whole: int) -> float | None:
+    return round(part / whole, 3) if whole else None
+
+
+@router.get("/analytics/outcomes")
+async def outcome_summary(
+    context: Context,
+    database: DatabaseDependency,
+    start: Annotated[date, Query(alias="from")],
+    end: Annotated[date, Query(alias="to")],
+) -> OutcomeSummary:
+    """Booking rate, calls passed to the team, time on calls and how many came, for the
+    days from `from` to `to` (in UTC), both included."""
+    require_permission(context, Permission.CALL_READ)
+    if end < start or (end - start).days > 366:
+        raise HTTPException(422, "Invalid analytics date range")
+    since = datetime.combine(start, time.min, UTC)
+    until = datetime.combine(end + timedelta(days=1), time.min, UTC)
+    tenant = context.tenant_id
+    async with database.session_factory.begin() as session:
+        await enter_tenant_scope(session, context)
+        calls = await session.execute(
+            select(
+                func.count(),
+                func.avg(func.extract("epoch", Call.ended_at - Call.started_at)).filter(
+                    Call.ended_at.is_not(None), Call.started_at.is_not(None)
+                ),
+            ).where(Call.tenant_id == tenant, Call.created_at >= since, Call.created_at < until)
+        )
+        call_count, seconds = calls.one()
+        booked = await session.execute(
+            select(
+                func.count(func.distinct(AuditEvent.call_id)),
+                func.count(),
+            ).where(
+                AuditEvent.tenant_id == tenant,
+                AuditEvent.action == AuditAction.APPOINTMENT_CREATED.value,
+                # A caller's actions are recorded as the system's, with their call.
+                AuditEvent.actor_type == ActorType.SYSTEM.value,
+                AuditEvent.created_at >= since,
+                AuditEvent.created_at < until,
+            )
+        )
+        calls_booked, by_receptionist = booked.one()
+        to_team = await session.scalar(
+            select(func.count(func.distinct(Ticket.call_id))).where(
+                Ticket.tenant_id == tenant,
+                Ticket.call_id.is_not(None),
+                Ticket.created_at >= since,
+                Ticket.created_at < until,
+            )
+        )
+        texts = await session.scalar(
+            select(func.count(func.distinct(ConversationMessage.conversation_id))).where(
+                ConversationMessage.tenant_id == tenant,
+                ConversationMessage.author == "assistant",
+                ConversationMessage.created_at >= since,
+                ConversationMessage.created_at < until,
+            )
+        )
+        visits = await session.execute(
+            select(
+                func.count().filter(Appointment.status == "completed"),
+                func.count().filter(Appointment.status == "no_show"),
+            ).where(
+                Appointment.tenant_id == tenant,
+                Appointment.starts_at >= since,
+                Appointment.starts_at < until,
+            )
+        )
+        attended, missed = visits.one()
+    return OutcomeSummary(
+        calls=call_count,
+        calls_with_booking=calls_booked,
+        booking_rate=_share(calls_booked, call_count),
+        calls_to_team=to_team or 0,
+        average_call_seconds=round(float(seconds), 1) if seconds is not None else None,
+        text_conversations=texts or 0,
+        booked_by_receptionist=by_receptionist,
+        attended=attended,
+        no_show=missed,
+        attended_rate=_share(attended, attended + missed),
+    )
 
 
 @router.get("/analytics/assistant")
