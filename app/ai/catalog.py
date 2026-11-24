@@ -13,6 +13,7 @@ APPOINTMENT_TOOLS = frozenset(
         "reschedule_appointment",
         "change_patient_name",
         "join_waitlist",
+        "wait_status",
     }
 )
 # Always available: leave a request for the team, or ask for a person.

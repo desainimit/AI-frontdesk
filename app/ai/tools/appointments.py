@@ -27,6 +27,7 @@ from app.appointments.commands import (
     SlotQuery,
     VisitType,
 )
+from app.appointments.queue import todays_queues
 from app.appointments.schemas import Slot
 from app.appointments.service import AppointmentService
 from app.calendar_sync.service import CalendarService
@@ -68,6 +69,11 @@ class ToolInput(BaseModel):
 
 class NoInput(ToolInput):
     pass
+
+
+# The day around now in which a caller's visit counts as today's.
+WAIT_EARLIER = timedelta(hours=6)
+WAIT_LATER = timedelta(hours=14)
 
 
 class AppointmentsInput(ToolInput):
@@ -1019,6 +1025,50 @@ class AppointmentFlow:
             status="on_waiting_list",
             next="tell_them_they_will_get_a_text_if_a_time_opens_between_those_dates",
             items=[{"from": earliest.isoformat(), "to": latest.isoformat()}],
+        )
+
+    async def wait_status(
+        self, session: Session, state: ConversationState, payload: BaseModel
+    ) -> BaseModel:
+        """Their (or their family's) visit today: patients to be seen first and how late
+        the doctor is running. Counts only: nobody else's name or time."""
+        refused = self._must_be_known(session, state, managing=True)
+        if refused is not None:
+            return refused
+        now = datetime.now(UTC)
+        request = session.request(state)
+        rows = await self.appointments.list(
+            request,
+            LISTED_APPOINTMENTS,
+            0,
+            status="booked",
+            starts_from=now - WAIT_EARLIER,
+            starts_to=now + WAIT_LATER,
+        )
+        # Not yet over: the one they are waiting for or coming to.
+        mine = [row for row in rows if row.ends_at > now]
+        if not mine:
+            return Outcome(status="no_visit_today", next="offer_to_check_their_appointments")
+        row = mine[0]
+        async with self._uow.transaction(request) as tx:
+            queues = await todays_queues(tx, session.tenant_id, now, row.provider_id)
+            entity = await tx.appointments.get(row.id)
+        queue = queues.get(row.provider_id)
+        if queue is None or entity is None:
+            return Outcome(status="no_visit_today", next="offer_to_check_their_appointments")
+        timezone = session.configuration.clinic.timezone
+        return Outcome(
+            status="wait_status",
+            next="tell_them_kindly_in_one_or_two_short_sentences_never_promise_an_exact_time",
+            items=[
+                {
+                    "doctor": row.provider_name or "",
+                    "when": said(session, row.starts_at, timezone, state.language),
+                    "arrived": entity.arrived_at is not None,
+                    "patients_before_them": queue.ahead_of(entity),
+                    "doctor_running_late_minutes": queue.running_late(now),
+                }
+            ],
         )
 
     async def rename(

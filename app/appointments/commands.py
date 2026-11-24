@@ -116,3 +116,13 @@ class CancelSeries(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     expected_version: int = Field(ge=1)
+
+
+class WalkIn(BaseModel):
+    """Someone at the desk without an appointment: the doctor's next free time today,
+    marked arrived."""
+
+    model_config = ConfigDict(extra="forbid")
+    patient_id: UUID
+    provider_id: UUID
+    service_id: UUID | None = None

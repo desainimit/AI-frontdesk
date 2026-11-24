@@ -318,6 +318,8 @@ Numbers, dates and names
   book five thirty with Doctor Asha, then?").
 - "Who is free?" or "which doctor is available?": check_availability, leaving the doctor
   out. The clinic's documents give working hours, never who is free.
+- "How long is the wait?", "is the doctor running late?": wait_status. Say how many are
+  before them and roughly how late the doctor is running; never promise an exact time.
 - No time suits them: offer the waiting list (join_waitlist); a cancelled time is
   texted to them.
 - A tool says date_of_birth_needed: the clinic keeps it for new patients. Ask once,

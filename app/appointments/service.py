@@ -5,7 +5,11 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import IntegrityError
 
-from app.appointments.availability import appointment_minutes, booking_window
+from app.appointments.availability import (
+    AvailabilityService,
+    appointment_minutes,
+    booking_window,
+)
 from app.appointments.commands import (
     BookAppointment,
     CancelAppointment,
@@ -13,6 +17,8 @@ from app.appointments.commands import (
     RecordVisit,
     RepeatAppointment,
     RescheduleAppointment,
+    SlotQuery,
+    WalkIn,
 )
 from app.appointments.errors import (
     AppointmentStateError,
@@ -23,6 +29,7 @@ from app.appointments.errors import (
     TooLateToChangeError,
 )
 from app.appointments.models import Appointment
+from app.appointments.queue import QueueView, WaitingPatient, minutes_since, todays_queues
 from app.appointments.schemas import AppointmentView, RepeatResult
 from app.appointments.waitlist import offer_freed_time
 from app.audit.events import AuditAction
@@ -427,6 +434,87 @@ class AppointmentService:
             entity.starts_at - datetime.now(UTC) < notice
         ):
             raise TooLateToChangeError()
+
+    async def queue(
+        self, context: RequestContext, provider_id: UUID | None = None
+    ) -> Sequence[QueueView]:
+        """Each doctor's waiting room now: who arrived and waits, how long, and how far
+        behind the doctor is running. Names only for those who may read patients."""
+        require_permission(context, Permission.APPOINTMENT_READ)
+        now = datetime.now(UTC)
+        async with self._uow.transaction(context) as tx:
+            queues = await todays_queues(tx, context.tenant_id, now, provider_id)
+            doctors = await tx.providers.display_names(set(queues))
+            names = (
+                await tx.patients.display_names(
+                    {row.patient_id for queue in queues.values() for row in queue.waiting}
+                )
+                if has_permission(context, Permission.PATIENT_READ)
+                else {}
+            )
+            return [
+                QueueView(
+                    provider_id=queue.provider_id,
+                    provider_name=doctors.get(queue.provider_id, ""),
+                    running_late_minutes=queue.running_late(now),
+                    waiting=[
+                        WaitingPatient(
+                            appointment_id=row.id,
+                            patient_id=row.patient_id,
+                            patient_name=names.get(row.patient_id),
+                            starts_at=row.starts_at,
+                            arrived_at=row.arrived_at or now,
+                            waited_minutes=minutes_since(row.arrived_at or now, now),
+                        )
+                        for row in queue.waiting
+                    ],
+                    still_expected=len(queue.expected),
+                )
+                for queue in sorted(
+                    queues.values(), key=lambda queue: doctors.get(queue.provider_id, "")
+                )
+            ]
+
+    async def walk_in(self, context: RequestContext, command: WalkIn) -> AppointmentView:
+        """The doctor's next free time today, booked and marked arrived at once."""
+        require_permission(context, Permission.APPOINTMENT_WRITE)
+        if context.actor_type == ActorType.CALLER:
+            raise AuthorizationError()
+        now = datetime.now(UTC)
+        async with self._uow.transaction(context) as tx:
+            timezone = await tx.schedule.timezone(command.provider_id) or (
+                (await tx.schedule.settings()).clinic.timezone
+            )
+        local = now.astimezone(ZoneInfo(timezone))
+        midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        slots = await AvailabilityService(self._uow).slots(
+            context,
+            command.provider_id,
+            SlotQuery(starts_at=now + timedelta(minutes=1), ends_at=midnight.astimezone(UTC)),
+            command.service_id,
+        )
+        if not slots:
+            raise SlotUnavailableError()
+        booked = await self.book(
+            context,
+            BookAppointment(
+                provider_id=command.provider_id,
+                patient_id=command.patient_id,
+                service_id=command.service_id,
+                starts_at=slots[0].starts_at,
+                reason=None,
+            ),
+            f"walk-in:{command.patient_id}:{int(slots[0].starts_at.timestamp())}",
+        )
+        async with self._uow.transaction(context) as tx:
+            entity = await self._get(tx, booked.id, lock=True)
+            entity.arrived_at = now
+            entity.version += 1
+            await tx.appointments.flush()
+            AuditService(tx.audit).record(
+                context, AuditAction.APPOINTMENT_WALK_IN, "appointment", entity.id
+            )
+            return (await self._views(context, tx, [entity]))[0]
 
     async def record_visit(
         self, context: RequestContext, appointment_id: UUID, command: RecordVisit

@@ -22,7 +22,9 @@ from app.appointments.commands import (
     RepeatAppointment,
     RescheduleAppointment,
     SlotRequest,
+    WalkIn,
 )
+from app.appointments.queue import QueueView
 from app.appointments.schemas import AppointmentView, RepeatResult, Slot
 from app.appointments.service import AppointmentService
 from app.appointments.waitlist import WaitlistEntry, WaitlistView
@@ -327,6 +329,26 @@ async def list_appointments(
         number=int("".join(c for c in number if c.isdigit())) if number else None,
     )
     return page(rows, limit, offset)
+
+
+@router.get("/appointments/queue")
+async def appointment_queue(
+    context: Context, database: DatabaseDependency, provider_id: UUID | None = None
+) -> list[QueueView]:
+    """Today's waiting room per doctor: who arrived, how long they have waited, and how
+    far behind the doctor is running."""
+    return list(
+        await AppointmentService(UnitOfWork(database.session_factory)).queue(context, provider_id)
+    )
+
+
+@router.post("/appointments/walk-in", status_code=201)
+async def walk_in(
+    command: WalkIn, context: Context, database: DatabaseDependency
+) -> AppointmentView:
+    """Someone at the desk without an appointment: the doctor's next free time today,
+    marked arrived."""
+    return await AppointmentService(UnitOfWork(database.session_factory)).walk_in(context, command)
 
 
 @router.get("/appointments/{appointment_id}")

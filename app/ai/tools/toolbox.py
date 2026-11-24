@@ -324,6 +324,14 @@ def build_tools(
             flow.join_waitlist,
         ),
         Tool(
+            "wait_status",
+            "Their visit today and how the doctor is running: how many patients are to be "
+            "seen before them and how many minutes late. For 'how long is the wait?', 'is "
+            "the doctor running late?', 'how many people are before me?'.",
+            NoInput,
+            flow.wait_status,
+        ),
+        Tool(
             "change_patient_name",
             "Put the right name on an appointment: a family member's name given after booking, "
             "or a name that was misheard. Never book again or move it for a name.",
