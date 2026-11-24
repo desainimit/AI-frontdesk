@@ -100,3 +100,19 @@ class RecordVisit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     outcome: Literal["arrived", "completed", "no_show", "booked"]
     expected_version: int = Field(ge=1)
+
+
+class RepeatAppointment(BaseModel):
+    """Book the same visit again every few weeks, at the same time of day."""
+
+    model_config = ConfigDict(extra="forbid")
+    every_weeks: int = Field(ge=1, le=8)
+    # Visits in all, this one included.
+    times: int = Field(ge=2, le=12)
+
+
+class CancelSeries(BaseModel):
+    """Cancel this visit and the later ones booked with it."""
+
+    model_config = ConfigDict(extra="forbid")
+    expected_version: int = Field(ge=1)

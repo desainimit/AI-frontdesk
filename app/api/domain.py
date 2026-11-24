@@ -17,11 +17,13 @@ from app.appointments.availability import AvailabilityService
 from app.appointments.commands import (
     BookAppointment,
     CancelAppointment,
+    CancelSeries,
     RecordVisit,
+    RepeatAppointment,
     RescheduleAppointment,
     SlotRequest,
 )
-from app.appointments.schemas import AppointmentView, Slot
+from app.appointments.schemas import AppointmentView, RepeatResult, Slot
 from app.appointments.service import AppointmentService
 from app.appointments.waitlist import WaitlistEntry, WaitlistView
 from app.auth.policies import Permission, require_permission
@@ -361,6 +363,28 @@ async def remove_from_waitlist(
             raise NotFoundError()
         entry.status = "removed"
     return Response(status_code=204)
+
+
+@router.post("/appointments/{appointment_id}/repeat")
+async def repeat_appointment(
+    appointment_id: UUID, command: RepeatAppointment, context: Context, database: DatabaseDependency
+) -> RepeatResult:
+    """Book the same visit again every few weeks; taken times are listed in `skipped`."""
+    return await AppointmentService(UnitOfWork(database.session_factory)).repeat(
+        context, appointment_id, command
+    )
+
+
+@router.post("/appointments/{appointment_id}/cancel-series")
+async def cancel_appointment_series(
+    appointment_id: UUID, command: CancelSeries, context: Context, database: DatabaseDependency
+) -> list[AppointmentView]:
+    """Cancel this visit and the later ones of its series."""
+    return list(
+        await AppointmentService(UnitOfWork(database.session_factory)).cancel_series(
+            context, appointment_id, command
+        )
+    )
 
 
 @router.post("/appointments/{appointment_id}/visit")

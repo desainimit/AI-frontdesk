@@ -76,6 +76,8 @@ class Appointment(TenantRecord):
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     # When it was marked seen ('completed') or not come ('no_show').
     outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Booked as a repeat: the first appointment's id, on it and on each repeat.
+    series_id: Mapped[UUID | None] = mapped_column(default=None)
 
 
 class AppointmentCounter(Base):

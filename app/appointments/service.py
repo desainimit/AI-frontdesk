@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import IntegrityError
 
@@ -8,18 +9,21 @@ from app.appointments.availability import appointment_minutes, booking_window
 from app.appointments.commands import (
     BookAppointment,
     CancelAppointment,
+    CancelSeries,
     RecordVisit,
+    RepeatAppointment,
     RescheduleAppointment,
 )
 from app.appointments.errors import (
     AppointmentStateError,
+    NotThisDoctorError,
     PastTimeError,
     SlotUnavailableError,
     StaleAppointmentError,
     TooLateToChangeError,
 )
 from app.appointments.models import Appointment
-from app.appointments.schemas import AppointmentView
+from app.appointments.schemas import AppointmentView, RepeatResult
 from app.appointments.waitlist import offer_freed_time
 from app.audit.events import AuditAction
 from app.audit.service import AuditService
@@ -62,7 +66,12 @@ class AppointmentService:
             raise SlotUnavailableError()
 
     async def book(
-        self, context: RequestContext, command: BookAppointment, idempotency_key: str | None = None
+        self,
+        context: RequestContext,
+        command: BookAppointment,
+        idempotency_key: str | None = None,
+        *,
+        series_id: UUID | None = None,
     ) -> AppointmentView:
         require_permission(context, Permission.APPOINTMENT_WRITE)
         if context.actor_type == ActorType.CALLER and context.patient_id is None:
@@ -106,6 +115,7 @@ class AppointmentService:
                         ends_at=end,
                         status="booked",
                         version=1,
+                        series_id=series_id,
                     )
                 )
                 AuditService(tx.audit).record(
@@ -118,7 +128,8 @@ class AppointmentService:
                 # Booked again: a waiting "time for your next visit" text is not needed.
                 if patient.phone:
                     await tx.messages.cancel_recalls_to(patient.phone)
-                await queue_appointment_messages(tx, entity, "booked")
+                # A repeat is told about with the first one; its reminder still goes.
+                await queue_appointment_messages(tx, entity, "booked", notice=series_id is None)
                 return tx.idempotency.save(result)
         except IntegrityError as exc:
             if getattr(exc.orig, "sqlstate", None) == "23P01":
@@ -189,12 +200,92 @@ class AppointmentService:
             AuditService(tx.audit).record(context, AuditAction.APPOINTMENTS_VIEWED, "appointments")
             return await self._views(context, tx, entities)
 
+    async def repeat(
+        self, context: RequestContext, appointment_id: UUID, command: RepeatAppointment
+    ) -> RepeatResult:
+        """The same visit again every few weeks at the same time of day, with the same
+        doctor and type. A time that is taken is left out and listed; the rest are booked.
+        For the front desk: a caller books one visit at a time."""
+        require_permission(context, Permission.APPOINTMENT_WRITE)
+        if context.actor_type == ActorType.CALLER:
+            raise AuthorizationError()
+        async with self._uow.transaction(context) as tx:
+            first = await self._get(tx, appointment_id, lock=True)
+            if first.status != "booked":
+                raise AppointmentStateError()
+            first.series_id = first.series_id or first.id
+            timezone = await tx.schedule.timezone(first.provider_id) or (
+                (await tx.schedule.settings()).clinic.timezone
+            )
+            series, base = first.series_id, first.starts_at
+            AuditService(tx.audit).record(
+                context, AuditAction.APPOINTMENT_REPEATED, "appointment", first.id
+            )
+        local = base.astimezone(ZoneInfo(timezone))
+        booked: list[AppointmentView] = []
+        skipped: list[datetime] = []
+        for step in range(1, command.times):
+            # Wall-clock time kept across a clock change.
+            starts_at = (local + timedelta(weeks=step * command.every_weeks)).astimezone(UTC)
+            try:
+                booked.append(
+                    await self.book(
+                        context,
+                        BookAppointment(
+                            provider_id=first.provider_id,
+                            patient_id=first.patient_id,
+                            service_id=first.service_id,
+                            starts_at=starts_at,
+                            visit_type=first.visit_type,  # pyright: ignore[reportArgumentType]
+                            reason=first.reason,
+                        ),
+                        f"repeat:{series}:{int(starts_at.timestamp())}",
+                        series_id=series,
+                    )
+                )
+            except (SlotUnavailableError, PastTimeError, NotThisDoctorError):
+                skipped.append(starts_at)
+        return RepeatResult(booked=booked, skipped=skipped)
+
+    async def cancel_series(
+        self, context: RequestContext, appointment_id: UUID, command: CancelSeries
+    ) -> Sequence[AppointmentView]:
+        """This visit and the later booked ones of its series, with one cancellation
+        text for them all."""
+        require_permission(context, Permission.APPOINTMENT_WRITE)
+        if context.actor_type == ActorType.CALLER:
+            raise AuthorizationError()
+        async with self._uow.transaction(context) as tx:
+            first = await self._get(tx, appointment_id)
+            if first.series_id is None:
+                rows = [first]
+            else:
+                rows = [
+                    row
+                    for row in await tx.appointments.in_series(first.series_id)
+                    if row.status == "booked" and row.starts_at >= first.starts_at
+                ]
+        cancelled: list[AppointmentView] = []
+        for index, row in enumerate(rows):
+            version = command.expected_version if row.id == first.id else row.version
+            cancelled.append(
+                await self.cancel(
+                    context,
+                    row.id,
+                    CancelAppointment(expected_version=version),
+                    notice=index == 0,
+                )
+            )
+        return cancelled
+
     async def cancel(
         self,
         context: RequestContext,
         appointment_id: UUID,
         command: CancelAppointment,
         idempotency_key: str | None = None,
+        *,
+        notice: bool = True,
     ) -> AppointmentView:
         require_permission(context, Permission.APPOINTMENT_WRITE)
         async with self._uow.transaction(context) as tx:
@@ -218,7 +309,7 @@ class AppointmentService:
             tx.outbox.appointment(
                 EventType.APPOINTMENT_CANCELLED, await self._for_calendar(tx, entity)
             )
-            await queue_appointment_messages(tx, entity, "cancelled")
+            await queue_appointment_messages(tx, entity, "cancelled", notice=notice)
             # Its time goes to those waiting for one, by text (app/appointments/waitlist).
             timezone = (
                 await tx.schedule.timezone(entity.provider_id)

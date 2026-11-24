@@ -29,6 +29,7 @@ class AppointmentView(BaseModel):
     arrived_at: datetime | None = None
     outcome_at: datetime | None = None
     confirmed_at: datetime | None = None
+    series_id: UUID | None = None
     created_at: datetime
     updated_at: datetime
     # Display labels for lists. The patient name is present only for callers who may
@@ -44,3 +45,10 @@ class AppointmentView(BaseModel):
     def reference(self) -> str:
         """The appointment number as patients and staff quote it: A-1042."""
         return reference(self.number)
+
+
+class RepeatResult(BaseModel):
+    """The repeats booked, and the times that were taken and left out."""
+
+    booked: list[AppointmentView]
+    skipped: list[datetime]

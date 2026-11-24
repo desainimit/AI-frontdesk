@@ -35,8 +35,11 @@ def message_language(patient_language: str | None, policy: LanguagePolicy) -> st
     return policy.default_language
 
 
-async def queue_appointment_messages(tx: Transaction, entity: Appointment, change: Change) -> None:
-    """Queue the confirmation (or change notice) now and the reminder for later."""
+async def queue_appointment_messages(
+    tx: Transaction, entity: Appointment, change: Change, *, notice: bool = True
+) -> None:
+    """Queue the confirmation (or change notice) now and the reminder for later.
+    `notice` off: the reminder only (repeats, and the rest of a cancelled series)."""
     settings = await tx.schedule.settings()
     wording = settings.notifications
     # Whatever was waiting for the old time or the cancelled visit must not go out.
@@ -100,7 +103,7 @@ async def queue_appointment_messages(tx: Transaction, entity: Appointment, chang
             )
 
     main = policy.default_language
-    if wording.confirmations_enabled:
+    if wording.confirmations_enabled and notice:
         kind = "cancellation_text" if change == "cancelled" else "confirmation_text"
         await queue(_KIND[change], wording.text(kind, language, main))
     if wording.reminders_enabled and change != "cancelled":

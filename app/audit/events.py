@@ -39,5 +39,6 @@ class AuditAction(StrEnum):
     APPOINTMENT_COMPLETED = "appointment_completed"
     APPOINTMENT_NO_SHOW = "appointment_no_show"
     APPOINTMENT_OUTCOME_UNDONE = "appointment_outcome_undone"
+    APPOINTMENT_REPEATED = "appointment_repeated"
     APPOINTMENT_VIEWED = "appointment_viewed"
     APPOINTMENTS_VIEWED = "appointments_viewed"

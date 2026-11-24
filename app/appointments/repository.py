@@ -90,6 +90,19 @@ class AppointmentRepository(ScopedRepository[Appointment]):
             )
         ).all()
 
+    async def in_series(self, series_id: UUID) -> Sequence[Appointment]:
+        """The visits booked together as repeats, soonest first."""
+        return (
+            await self._session.scalars(
+                select(Appointment)
+                .where(
+                    Appointment.tenant_id == self._context.tenant_id,
+                    Appointment.series_id == series_id,
+                )
+                .order_by(Appointment.starts_at)
+            )
+        ).all()
+
     async def between(
         self, provider_id: UUID, start: datetime, end: datetime
     ) -> Sequence[Appointment]:
