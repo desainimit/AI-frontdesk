@@ -10,22 +10,25 @@ x-zone-build: &zone-build
   context: "../../AI Frontdesk FE"
   args: &zone-args
     APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+    PORT: "8180"
 
 services:
   proxy:
     profiles: [bundled-caddy]
   setup:
-    build: { context: .., target: runtime }
+    build: { context: .., target: runtime, args: { PORT: "8181" } }
   worker:
     build: { context: .., target: worker }
   api:
-    ports: ["127.0.0.1:8181:8000"]
+    ports: ["127.0.0.1:8181:8181"]
   web:
     build:
       <<: *zone-build
       args: { <<: *zone-args, ZONE: web }
     env_file: ["../../AI Frontdesk FE/.env.prod"]
-    ports: ["127.0.0.1:8180:3000"]
+    environment:
+      BACKEND_API_URL: http://api:8181
+    ports: ["127.0.0.1:8180:8180"]
   app:
     <<: *zone
     build:

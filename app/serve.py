@@ -7,6 +7,7 @@ calls it has, up to a limit, then shuts down as usual.
 
 import asyncio
 import logging
+import os
 import socket
 
 import uvicorn
@@ -38,7 +39,7 @@ def main() -> None:
         "app.main:create_app",
         factory=True,
         host="0.0.0.0",
-        port=8000,
+        port=int(os.environ.get("PORT", "8000")),
         access_log=False,
         proxy_headers=False,
         timeout_graceful_shutdown=20,
