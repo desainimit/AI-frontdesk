@@ -28,8 +28,10 @@ COPY --chown=frontdesk:frontdesk alembic.ini ./alembic.ini
 COPY --chown=frontdesk:frontdesk migrations ./migrations
 COPY --chown=frontdesk:frontdesk app ./app
 USER frontdesk
-EXPOSE 8000
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"
+ARG PORT=8000
+ENV PORT=${PORT}
+EXPOSE ${PORT}
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['PORT'] + '/health/live', timeout=3)"
 # Uvicorn with the same options, but calls in progress may finish when it is stopped.
 CMD ["python", "-m", "app.serve"]
 
