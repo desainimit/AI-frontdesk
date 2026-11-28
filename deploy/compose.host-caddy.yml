@@ -1,0 +1,38 @@
+# Overlay for the existing Ubuntu Caddy service. Paths are relative to deploy/.
+x-zone: &zone
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  env_file: ["../../AI Frontdesk FE/.env.prod"]
+  restart: unless-stopped
+
+x-zone-build: &zone-build
+  context: "../../AI Frontdesk FE"
+  args: &zone-args
+    APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+
+services:
+  proxy:
+    profiles: [bundled-caddy]
+  setup:
+    build: { context: .., target: runtime }
+  worker:
+    build: { context: .., target: worker }
+  api:
+    ports: ["127.0.0.1:8181:8000"]
+  web:
+    build:
+      <<: *zone-build
+      args: { <<: *zone-args, ZONE: web }
+    env_file: ["../../AI Frontdesk FE/.env.prod"]
+    ports: ["127.0.0.1:8180:3000"]
+  app:
+    <<: *zone
+    build:
+      <<: *zone-build
+      args: { <<: *zone-args, ZONE: app }
+  admin:
+    <<: *zone
+    build:
+      <<: *zone-build
+      args: { <<: *zone-args, ZONE: admin }

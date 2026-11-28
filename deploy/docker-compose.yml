@@ -1,5 +1,5 @@
 # Production on one server: the API, the worker, the website, Redis and an HTTPS proxy.
-# PostgreSQL is not here: use a managed PostgreSQL 17 with the `vector` extension.
+# Use external PostgreSQL 17 with vector and Redis, or enable their Compose profiles.
 #
 #   cd deploy
 #   cp env.example .env        # then fill it in
@@ -11,7 +11,7 @@ name: frontdesk
 x-backend-environment: &backend-environment
   ENVIRONMENT: production
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
-  REDIS_URL: redis://redis:6379/0
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
   TENANT_AUTH_PUBLIC_ORIGIN: https://${APP_DOMAIN:?Set APP_DOMAIN}
   TELEPHONY_PUBLIC_BASE_URL: https://${API_DOMAIN:?Set API_DOMAIN}
   SECRET_ENCRYPTION_KEYS: ${SECRET_ENCRYPTION_KEYS:?Set SECRET_ENCRYPTION_KEYS}
@@ -41,13 +41,16 @@ services:
   # database logins and creates the first administrator. It is the only service that
   # holds the schema owner's login.
   setup:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      postgres: { condition: service_healthy, required: false }
     <<: *hardened
     image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE}
     environment:
       <<: *backend-environment
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
-      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL}
-      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://frontdesk_app:${POSTGRES_APP_PASSWORD:?Set DATABASE_URL or POSTGRES_APP_PASSWORD}@postgres:5432/frontdesk}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+asyncpg://frontdesk_owner:${POSTGRES_PASSWORD:?Set MIGRATION_DATABASE_URL or POSTGRES_PASSWORD}@postgres:5432/frontdesk}
+      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+asyncpg://frontdesk_worker:${POSTGRES_WORKER_PASSWORD:?Set WORKER_DATABASE_URL or POSTGRES_WORKER_PASSWORD}@postgres:5432/frontdesk}
       SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-}
       SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
       SUPER_ADMIN_NAME: ${SUPER_ADMIN_NAME:-Super Admin}
@@ -56,14 +59,15 @@ services:
     restart: "no"
 
   api:
+    extra_hosts: ["host.docker.internal:host-gateway"]
     <<: *hardened
     image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE}
     environment:
       <<: *backend-environment
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://frontdesk_app:${POSTGRES_APP_PASSWORD:?Set DATABASE_URL or POSTGRES_APP_PASSWORD}@postgres:5432/frontdesk}
     depends_on:
       setup: { condition: service_completed_successfully }
-      redis: { condition: service_healthy }
+      redis: { condition: service_healthy, required: false }
     # Calls in progress get up to five minutes to end (app/serve.py).
     stop_grace_period: 330s
     restart: unless-stopped
@@ -71,18 +75,19 @@ services:
   # Sends messages and reminders, syncs calendars, reads uploaded documents, writes
   # call reports. It holds the worker login, which cannot read patient records.
   worker:
+    extra_hosts: ["host.docker.internal:host-gateway"]
     <<: *hardened
     image: ${WORKER_IMAGE:?Set WORKER_IMAGE}
     environment:
       <<: *backend-environment
-      DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL}
-      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL}
+      DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+asyncpg://frontdesk_worker:${POSTGRES_WORKER_PASSWORD:?Set WORKER_DATABASE_URL or POSTGRES_WORKER_PASSWORD}@postgres:5432/frontdesk}
+      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+asyncpg://frontdesk_worker:${POSTGRES_WORKER_PASSWORD:?Set WORKER_DATABASE_URL or POSTGRES_WORKER_PASSWORD}@postgres:5432/frontdesk}
       HF_HOME: /srv/app/data/models
     volumes:
       - worker-models:/srv/app/data/models
     depends_on:
       setup: { condition: service_completed_successfully }
-      redis: { condition: service_healthy }
+      redis: { condition: service_healthy, required: false }
     healthcheck:
       test: ["CMD", "python", "-m", "app.worker", "--check"]
       interval: 60s
@@ -106,7 +111,11 @@ services:
     restart: unless-stopped
 
   # Live calls and rate limits. Nothing in it has to survive a restart.
+  postgres:
+    extends: { file: postgres.yml, service: postgres }
+
   redis:
+    profiles: [redis]
     image: valkey/valkey:8.1.10-alpine@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507
     # Nothing is evicted: a dropped live call would be worse than a refused write. The
     # greeting audio kept here grows with callers; System health warns at 70% full.
@@ -135,6 +144,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  postgres-data:
   worker-models:
   proxy-data:
   proxy-config:

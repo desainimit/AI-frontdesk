@@ -13,7 +13,19 @@ is wrong. Written for someone who has not seen the code.
 | Setup job | Runs once at every start: database changes, the two restricted database logins, the first administrator. |
 | Redis | Live calls and rate limits. Nothing in it has to survive a restart. |
 | Proxy | HTTPS for both addresses. Gets and renews the certificates. |
-| PostgreSQL | Everything that must be kept. Not part of the stack: use a managed PostgreSQL 17 with the `vector` extension. |
+| PostgreSQL | Persistent application data. Use PostgreSQL 17 with the `vector` extension. |
+
+Leave `COMPOSE_PROFILES` empty for direct connections and set `DATABASE_URL`,
+`MIGRATION_DATABASE_URL`, `WORKER_DATABASE_URL`, and `REDIS_URL`. For services on
+the Ubuntu Docker host, use `host.docker.internal` and allow connections from the
+backend containers on the private Docker interface.
+
+Set `COMPOSE_PROFILES` to `postgres`, `redis`, or `postgres,redis` to start those
+services with Docker. For bundled Redis, leave `REDIS_URL` blank. For bundled
+PostgreSQL, leave the three database URLs blank and set `POSTGRES_PASSWORD`,
+`POSTGRES_APP_PASSWORD`, and `POSTGRES_WORKER_PASSWORD` to distinct random hex
+passwords. The database persists in the `postgres-data` volume. Changing the owner
+password in the environment does not rotate the password of an initialized database.
 
 ## Before the first start
 

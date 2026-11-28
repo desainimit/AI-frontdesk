@@ -1,0 +1,10 @@
+receptra.veltronyx.com {
+	encode zstd gzip
+	@public path /webhooks/* /health/*
+	handle @public {
+		reverse_proxy 127.0.0.1:8181
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8180
+	}
+}

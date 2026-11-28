@@ -1,12 +1,14 @@
 # Explicit CI-only overlay. Normal local Compose uses the installed PostgreSQL server.
 services:
+  redis:
+    profiles: !reset []
   setup:
     depends_on:
       postgres:
         condition: service_healthy
 
   postgres:
-    image: pgvector/pgvector:pg17-bookworm
+    profiles: !reset []
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Set CI POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set CI POSTGRES_PASSWORD}

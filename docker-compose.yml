@@ -3,8 +3,8 @@ name: ai-frontdesk
 x-app-environment: &app-environment
   ENVIRONMENT: ${ENVIRONMENT:-local}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
-  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
-  REDIS_URL: ${REDIS_URL:?Set REDIS_URL in .env}
+  DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://frontdesk_app:${POSTGRES_APP_PASSWORD:?Set DATABASE_URL or POSTGRES_APP_PASSWORD}@postgres:5432/frontdesk}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
   DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
   DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
   DEPENDENCY_TIMEOUT_SECONDS: ${DEPENDENCY_TIMEOUT_SECONDS:-2}
@@ -26,6 +26,7 @@ x-app-environment: &app-environment
 
 services:
   api:
+    extra_hosts: ["host.docker.internal:host-gateway"]
     build:
       context: .
       target: runtime
@@ -44,6 +45,7 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+        required: false
     init: true
     read_only: true
     tmpfs:
@@ -53,6 +55,9 @@ services:
     stop_grace_period: 30s
 
   setup:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      postgres: { condition: service_healthy, required: false }
     build:
       context: .
       target: runtime
@@ -60,8 +65,8 @@ services:
     pull_policy: build
     environment:
       <<: *app-environment
-      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL to the schema owner connection}
-      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL to a separate restricted worker login}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+asyncpg://frontdesk_owner:${POSTGRES_PASSWORD:?Set MIGRATION_DATABASE_URL or POSTGRES_PASSWORD}@postgres:5432/frontdesk}
+      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+asyncpg://frontdesk_worker:${POSTGRES_WORKER_PASSWORD:?Set WORKER_DATABASE_URL or POSTGRES_WORKER_PASSWORD}@postgres:5432/frontdesk}
       SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-}
       SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
       SUPER_ADMIN_NAME: ${SUPER_ADMIN_NAME:-Super Admin}
@@ -73,6 +78,7 @@ services:
   # The single background process: notifications, post-call jobs, email, knowledge
   # ingestion and configuration events. It holds the worker login only.
   worker:
+    extra_hosts: ["host.docker.internal:host-gateway"]
     build:
       context: .
       target: worker
@@ -80,14 +86,15 @@ services:
     pull_policy: build
     environment:
       <<: *app-environment
-      DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL to a separate restricted worker login}
-      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL to a separate restricted worker login}
+      DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+asyncpg://frontdesk_worker:${POSTGRES_WORKER_PASSWORD:?Set WORKER_DATABASE_URL or POSTGRES_WORKER_PASSWORD}@postgres:5432/frontdesk}
+      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql+asyncpg://frontdesk_worker:${POSTGRES_WORKER_PASSWORD:?Set WORKER_DATABASE_URL or POSTGRES_WORKER_PASSWORD}@postgres:5432/frontdesk}
       HF_HOME: /srv/app/data/models
     depends_on:
       setup:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+        required: false
     volumes:
       - knowledge-objects:/srv/app/data/knowledge
       - knowledge-models:/srv/app/data/models
@@ -114,7 +121,11 @@ services:
       - "127.0.0.1:8025:8025"
       - "127.0.0.1:1025:1025"
 
+  postgres:
+    extends: { file: deploy/postgres.yml, service: postgres }
+
   redis:
+    profiles: [redis]
     image: valkey/valkey:8.1.10-alpine@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507
     command: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
     ports:
@@ -126,5 +137,6 @@ services:
       retries: 10
 
 volumes:
+  postgres-data:
   knowledge-objects:
   knowledge-models:
