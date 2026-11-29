@@ -20,6 +20,12 @@ Leave `COMPOSE_PROFILES` empty for direct connections and set `DATABASE_URL`,
 the Ubuntu Docker host, use `host.docker.internal` and allow connections from the
 backend containers on the private Docker interface.
 
+If Ubuntu PostgreSQL listens only on loopback, run `python3 deploy/host_postgres.py`
+from the BE repository after the Docker network and setup image exist. Review the
+cluster, database, listener and authentication rule. Run again with `--apply`
+when a brief restart of that cluster is acceptable. Set the host in all three
+database URLs to `host.docker.internal`, retaining the displayed port.
+
 Set `COMPOSE_PROFILES` to `postgres`, `redis`, or `postgres,redis` to start those
 services with Docker. For bundled Redis, leave `REDIS_URL` blank. For bundled
 PostgreSQL, leave the three database URLs blank and set `POSTGRES_PASSWORD`,
