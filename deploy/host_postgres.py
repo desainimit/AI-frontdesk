@@ -13,6 +13,29 @@ def output(*args: str) -> str:
     return subprocess.check_output(args, text=True).strip()
 
 
+def validate_names(database: str, roles: list[str]) -> None:
+    for label, name in (("database name", database), ("MIGRATION_DATABASE_URL username", roles[0])):
+        if (
+            not name
+            or len(name.encode()) > 63
+            or not name.isprintable()
+            or any(c in name for c in ('"', "\\"))
+        ):
+            raise SystemExit(
+                f"Check the {label}: the helper requires 1-63 bytes of printable text "
+                "without double quotes or backslashes."
+            )
+    for label, role in zip(("DATABASE_URL", "WORKER_DATABASE_URL"), roles[1:], strict=True):
+        if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", role):
+            raise SystemExit(
+                f"Check the username in {label}. Backend setup requires a lowercase role "
+                "starting with a letter or underscore, using only a-z, 0-9 and underscores "
+                "(up to 63 characters)."
+            )
+    if len(set(roles)) != 3:
+        raise SystemExit("Use distinct PostgreSQL usernames for migration, API and worker URLs.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="apply the displayed plan")
@@ -45,8 +68,7 @@ def main() -> None:
             or u.path != owner.path
         ):
             raise SystemExit("All three URLs must target one database on this Ubuntu host.")
-    if not all(re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", n) for n in [database, *roles]):
-        raise SystemExit("Configure quoted or nonstandard database and role names manually.")
+    validate_names(database, roles)
 
     network = config["networks"]["default"]["name"]
     pools = json.loads(output("docker", "network", "inspect", network))[0]["IPAM"]["Config"]
@@ -88,7 +110,7 @@ def main() -> None:
         "-p",
         port,
         "-d",
-        database,
+        "dbname='" + database.replace("'", "\\'") + "'",
         "-c",
     )
     listeners = output(*psql, "SHOW listen_addresses")
