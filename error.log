@@ -1,0 +1,39 @@
+[2026-11-28T11:42:24.747353200+00:00] startup: base_url=https://chatgpt.com/backend-api path_style=wham
+[2026-11-28T11:42:24.747715300+00:00] auth: mode=ChatGPT account_id=1f83de33-c805-4d82-8eb8-145504f285b0
+[2026-11-28T11:42:24.747927600+00:00] auth: set ChatGPT-Account-Id header: 1f83de33-c805-4d82-8eb8-145504f285b0
+[2026-11-28T11:42:24.751391400+00:00] startup: wham_force_internal=false ua=Codex Desktop/0.171.0-alpha.13.2 (Windows 10.0.26200; x86_64) dumb (codex_cloud_tasks_tui)
+[[2026-11-28T11:42:24.800897800+00:00] env: git origins: [SanitizedGitUrl("https://github.com/desainimit/AI-frontdesk.git")]
+2026-11-28T11:42:24.800906200+00:00] env: parsed HTTP GitHub origin => desainimit/AI-frontdesk
+[2026-11-28T11:42:24.801164300+00:00] env: parsed HTTP GitHub origin => desainimit/AI-frontdesk
+[2026-11-28T11:42:24.801720+00:00] env: GET https://chatgpt.com/backend-api/wham/environments/by-repo/github/desainimit/AI-frontdesk
+[2026-11-28T11:42:25.243508600+00:00] env: status=400 Bad Request content-type=application/json
+[2026-11-28T11:42:25.243861+00:00] env: by-repo fetch failed for desainimit/AI-frontdesk: GET https://chatgpt.com/backend-api/wham/environments/by-repo/github/desainimit/AI-frontdesk failed: 400 Bad Request; content-type=application/json; body={"detail":{"type":"environment_repo_access_failed","message":"Codex can’t access this repository. Confirm Codex has access on GitHub and try again.","repo_full_name":"desainimit/AI-frontdesk"}}
+[2026-11-28T11:42:25.243978+00:00] env: GET https://chatgpt.com/backend-api/wham/environments
+[2026-11-28T11:42:25.407031400+00:00] http.list_tasks: env=<all> limit=20 cursor_in=<none> cursor_out=<none> items=0
+[2026-11-28T11:42:25.407254900+00:00] refresh.apply: env=<all> count=0
+[2026-11-28T11:42:25.407445300+00:00] env: status=400 Bad Request content-type=application/json
+[2026-11-28T11:42:25.819370800+00:00] env: status=200 OK content-type=application/json
+[2026-11-28T11:42:25.819617800+00:00] env: /environments JSON (pretty):
+[]
+[2026-11-28T11:42:25.839159600+00:00] env: status=200 OK content-type=application/json
+[2026-11-28T11:42:42.161345900+00:00] env: parsed HTTP GitHub origin => desainimit/AI-frontdesk
+[2026-11-28T11:42:42.464040900+00:00] env: status=400 Bad Request content-type=application/json
+[2026-11-28T11:42:42.856290+00:00] env: status=200 OK content-type=application/json
+[2026-11-28T11:43:15.032659800+00:00] startup: base_url=https://chatgpt.com/backend-api path_style=wham
+[2026-11-28T11:43:15.032815300+00:00] auth: mode=ChatGPT account_id=1f83de33-c805-4d82-8eb8-145504f285b0
+[2026-11-28T11:43:15.032933500+00:00] auth: set ChatGPT-Account-Id header: 1f83de33-c805-4d82-8eb8-145504f285b0
+[2026-11-28T11:43:15.034214600+00:00] startup: wham_force_internal=false ua=Codex Desktop/0.171.0-alpha.13.2 (Windows 10.0.26200; x86_64) dumb (codex_cloud_tasks_tui)
+[2026-11-28T11:43:15.076175+00:00] env: git origins: [SanitizedGitUrl("https://github.com/desainimit/AI-frontdesk.git")]
+[2026-11-28T11:43:15.076348200+00:00] env: parsed HTTP GitHub origin => desainimit/AI-frontdesk
+[2026-11-28T11:43:15.076477900+00:00] env: GET https://chatgpt.com/backend-api/wham/environments/by-repo/github/desainimit/AI-frontdesk
+[2026-11-28T11:43:15.077812900+00:00] env: parsed HTTP GitHub origin => desainimit/AI-frontdesk
+[2026-11-28T11:43:15.481596600+00:00] env: status=400 Bad Request content-type=application/json
+[2026-11-28T11:43:15.544430300+00:00] env: status=400 Bad Request content-type=application/json
+[2026-11-28T11:43:15.544625900+00:00] env: by-repo fetch failed for desainimit/AI-frontdesk: GET https://chatgpt.com/backend-api/wham/environments/by-repo/github/desainimit/AI-frontdesk failed: 400 Bad Request; content-type=application/json; body={"detail":{"type":"environment_repo_access_failed","message":"Codex can’t access this repository. Confirm Codex has access on GitHub and try again.","repo_full_name":"desainimit/AI-frontdesk"}}
+[2026-11-28T11:43:15.544784100+00:00] env: GET https://chatgpt.com/backend-api/wham/environments
+[2026-11-28T11:43:15.547667100+00:00] http.list_tasks: env=<all> limit=20 cursor_in=<none> cursor_out=<none> items=0
+[2026-11-28T11:43:15.547996600+00:00] refresh.apply: env=<all> count=0
+[2026-11-28T11:43:15.901633400+00:00] env: status=200 OK content-type=application/json
+[2026-11-28T11:43:15.993907400+00:00] env: status=200 OK content-type=application/json
+[2026-11-28T11:43:15.994108500+00:00] env: /environments JSON (pretty):
+[]

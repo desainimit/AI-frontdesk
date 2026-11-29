@@ -14,6 +14,11 @@ class TenantSettings(TenantRecord):
     __tablename__ = "tenant_settings"
     __table_args__ = (
         UniqueConstraint("tenant_id", name="uq_tenant_settings_tenant_id"),
+        CheckConstraint(
+            "NOT (document ? 'business_type') OR (jsonb_typeof(document->'business_type') "
+            "= 'string' AND document->>'business_type' IN ('clinic', 'med_spa'))",
+            name="business_type_allowed",
+        ),
         CheckConstraint("version >= 1", name="version_positive"),
     )
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")

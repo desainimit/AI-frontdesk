@@ -66,6 +66,7 @@ from app.platform.workspaces import (
     WorkspaceService,
     WorkspaceView,
 )
+from app.settings.industries import INDUSTRIES, Industry
 from app.tenants.schemas import TenantView
 
 router = APIRouter(prefix="/api/v1/platform", tags=["platform"])
@@ -623,6 +624,12 @@ async def save_platform_voices(
     return await PlatformVoiceService(database.session_factory, request.app.state.settings).save(
         context, command
     )
+
+
+@router.get("/business-types")
+async def business_types(context: PlatformIdentity) -> list[Industry]:
+    require_platform_permission(context, PlatformPermission.TENANT_READ)
+    return list(INDUSTRIES.values())
 
 
 @router.get("/templates")

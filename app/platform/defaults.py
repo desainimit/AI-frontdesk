@@ -12,6 +12,7 @@ from app.identity.sessions import platform_scope
 from app.platform.models import PlatformAuditEvent, PlatformSettings
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 from app.settings.defaults import DEFAULT_SERVICES, default_settings
+from app.settings.industries import BusinessType
 from app.settings.schemas import (
     CallSettings,
     ClinicConfiguration,
@@ -31,6 +32,7 @@ CLINIC_NAME = "{{clinic_name}}"
 class DefaultService(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=1000)
     minutes: int = Field(ge=5, le=240, multiple_of=5)
 
 
@@ -54,14 +56,19 @@ class WorkspaceDefaults(BaseModel):
             raise ValueError("Each appointment type needs its own name")
         return values
 
-    def settings_for(self, clinic_name: str, timezone: str) -> ClinicConfiguration:
+    def settings_for(
+        self, clinic_name: str, timezone: str, business_type: BusinessType = BusinessType.CLINIC
+    ) -> ClinicConfiguration:
         receptionist = self.receptionist.model_copy(
             update={
                 field: getattr(self.receptionist, field).replace(CLINIC_NAME, clinic_name)
                 for field in ("greeting", "instructions", "unknown_answer")
             }
         )
+        if business_type == BusinessType.MED_SPA and timezone.startswith("Europe/"):
+            receptionist.disclose_ai = True
         return ClinicConfiguration(
+            business_type=business_type,
             clinic=ClinicSettings(name=clinic_name, timezone=timezone),
             hours=self.hours,
             receptionist=receptionist,
@@ -73,12 +80,35 @@ class WorkspaceDefaults(BaseModel):
         )
 
 
-def product_defaults() -> WorkspaceDefaults:
+def product_defaults(business_type: BusinessType = BusinessType.CLINIC) -> WorkspaceDefaults:
     """The defaults the product ships with."""
     document = default_settings(CLINIC_NAME)
+    services = [DefaultService(name=name, minutes=minutes) for name, minutes in DEFAULT_SERVICES]
+    if business_type == BusinessType.MED_SPA:
+        services = [
+            DefaultService(
+                name="Consultation",
+                minutes=30,
+                description="Time to discuss your questions with a practitioner.",
+            )
+        ]
+        document.hours.windows = []
+        document.receptionist.instructions = (
+            "Help clients book consultations and answer administrative questions from our "
+            "published information. For a prospective client, offer to take a message for "
+            "the team. Ask only for the contact details needed for the callback."
+        )
+        document.tickets.categories = [
+            "Consultation request",
+            "Treatment inquiry",
+            "Pricing question",
+            "Practitioner callback",
+            "Follow-up",
+            "Other",
+        ]
     return WorkspaceDefaults(
-        **document.model_dump(exclude={"clinic"}),
-        services=[DefaultService(name=name, minutes=minutes) for name, minutes in DEFAULT_SERVICES],
+        **document.model_dump(exclude={"clinic", "business_type"}),
+        services=services,
     )
 
 

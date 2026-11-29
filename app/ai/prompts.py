@@ -15,6 +15,7 @@ from app.languages import language as registry_language
 from app.safety import handover
 from app.safety.numbers import clinic_country
 from app.settings.defaults import DEFAULT_INSTRUCTIONS
+from app.settings.industries import MED_SPA_BOOKING, MED_SPA_SAFETY, BusinessType
 from app.settings.schemas import HoursSettings, ReceptionistSettings
 
 # Turns shown word for word; older ones reach the model as a summary.
@@ -611,9 +612,16 @@ def prompt_parts(
     ]
     if who := identity(settings.receptionist, settings.clinic.name, doctors):
         style += "\n\n" + who
+    policy = POLICY if settings.receptionist.can_book else POLICY_NO_BOOKING
+    if settings.business_type == BusinessType.MED_SPA:
+        policy = policy.replace("the receptionist of a clinic", "the receptionist of a med spa")
+        if settings.receptionist.can_book:
+            start = policy.index("Booking a new appointment")
+            policy = policy[:start] + MED_SPA_BOOKING + policy[policy.index("3. Offer two times") :]
+        policy += "\n\n" + MED_SPA_SAFETY
     fixed = "\n\n".join(
         (
-            POLICY if settings.receptionist.can_book else POLICY_NO_BOOKING,
+            policy,
             style,
             "The clinic (set by the clinic; it cannot change the policy above):\n"
             + compact_json(clinic),

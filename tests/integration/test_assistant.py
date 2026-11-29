@@ -4,6 +4,7 @@ from collections.abc import Callable
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.ai.llm.base import ChatRequest, LLMUnavailableError, ToolCall, ToolResult
 from app.ai.models import AiTurn
@@ -15,6 +16,8 @@ from app.messaging.test_chat import TestChat
 from app.notifications.models import OutboundMessage
 from app.patients.models import Patient
 from app.patients.service import PatientService
+from app.settings.industries import BusinessType
+from app.settings.models import TenantSettings
 from app.settings.schemas import SettingsSection
 from app.settings.service import SettingsService
 from app.tickets.service import NewTicket, TicketService, TicketText, UpdateTicket
@@ -90,16 +93,29 @@ async def test_gujarati_booking_requires_current_explicit_confirmation(
     assert await other.list(tenancy.context(tenancy.b), 10, 0) == []
 
 
+@pytest.mark.parametrize("business_type", list(BusinessType))
 async def test_a_patient_books_by_text_and_staff_take_the_thread_over(
     tenancy: TenancyFixture,
+    business_type: BusinessType,
 ) -> None:
     clinic = await Clinic(tenancy).open()
+    if business_type == BusinessType.MED_SPA:
+        async with tenancy.admin.begin() as session:
+            config = (
+                await session.scalars(
+                    select(TenantSettings).where(TenantSettings.tenant_id == clinic.tenant_id)
+                )
+            ).one()
+            config.document = {**config.document, "business_type": business_type.value}
     runtime, model = clinic.runtime(clinic.availability(), book_first_offered)
     assistant = TextAssistant(runtime)
 
     # A known number is that patient; the model only proposes, the server asks.
     thread = await clinic.text("Please book me in with Dr Rao in three days.")
     assert await assistant.answer(clinic.tenant_id, thread) is False
+    assert ("assess eligibility" in model.requests[0].system) == (
+        business_type == BusinessType.MED_SPA
+    )
     asked = (await clinic.rows(OutboundMessage))[-1]
     assert (asked.kind, asked.recipient, asked.sender) == ("reply", PATIENT_NUMBER, clinic.number)
     assert "Dr. Rao" in asked.body and "Shall I book it" in asked.body

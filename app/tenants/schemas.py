@@ -3,6 +3,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
+from app.settings.industries import Industry
+
 
 class TenantView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -16,3 +18,4 @@ class TenantView(BaseModel):
 class CurrentTenantView(TenantView):
     # Feature flags switched on for this clinic (app/platform/flags.py).
     features: list[str] = []
+    industry: Industry
