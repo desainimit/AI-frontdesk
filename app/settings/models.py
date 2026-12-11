@@ -6,6 +6,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database.domain import TenantRecord
+from app.settings.industries import BusinessType
+
+_BUSINESS_TYPES = ", ".join(f"'{industry.value}'" for industry in BusinessType)
 
 
 class TenantSettings(TenantRecord):
@@ -16,7 +19,7 @@ class TenantSettings(TenantRecord):
         UniqueConstraint("tenant_id", name="uq_tenant_settings_tenant_id"),
         CheckConstraint(
             "NOT (document ? 'business_type') OR (jsonb_typeof(document->'business_type') "
-            "= 'string' AND document->>'business_type' IN ('clinic', 'med_spa'))",
+            f"= 'string' AND document->>'business_type' IN ({_BUSINESS_TYPES}))",
             name="business_type_allowed",
         ),
         CheckConstraint("version >= 1", name="version_positive"),

@@ -29,6 +29,9 @@ class Service(TenantRecord):
         UniqueConstraint("tenant_id", "name", name="uq_services_name"),
         CheckConstraint("duration_minutes BETWEEN 5 AND 240", name="duration_range"),
         CheckConstraint(
+            "buffer_minutes BETWEEN 0 AND 120 AND buffer_minutes % 5 = 0", name="buffer_range"
+        ),
+        CheckConstraint(
             "recall_after_days IS NULL OR recall_after_days BETWEEN 7 AND 730",
             name="recall_range",
         ),
@@ -36,6 +39,9 @@ class Service(TenantRecord):
     name: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(String(1000), default="", server_default="")
     duration_minutes: Mapped[int] = mapped_column(Integer)
+    category: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    price_display: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    buffer_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # Patients seen for this are texted to come back after this many days.
     recall_after_days: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -43,6 +49,16 @@ class Service(TenantRecord):
     provider_ids: Mapped[list[UUID]] = mapped_column(
         ARRAY(Uuid()), default=list, server_default=text("'{}'::uuid[]")
     )
+
+    def public_details(self) -> dict[str, str]:
+        return {
+            key: value
+            for key, value in (
+                ("category", self.category),
+                ("price", self.price_display),
+            )
+            if value
+        }
 
 
 class ProviderSchedule(TenantRecord):

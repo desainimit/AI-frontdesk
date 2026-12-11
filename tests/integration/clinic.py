@@ -96,7 +96,7 @@ class Clinic:
                 )
             )
 
-    def availability(self) -> Step:
+    def availability(self) -> list[ToolCall]:
         zone = ZoneInfo("Asia/Kolkata")
         day = (datetime.now(zone) + timedelta(days=3)).replace(
             hour=0, minute=0, second=0, microsecond=0

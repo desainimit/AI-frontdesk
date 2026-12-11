@@ -13,6 +13,9 @@ class ServiceCommand(_Command):
     name: str = Field(min_length=1, max_length=200, examples=["New patient visit"])
     description: str = Field(default="", max_length=1000)
     duration_minutes: int = Field(ge=5, le=240, multiple_of=5, examples=[30])
+    category: str = Field(default="", max_length=100)
+    price_display: str = Field(default="", max_length=100, examples=["USD 30-50"])
+    buffer_minutes: int = Field(default=0, ge=0, le=120, multiple_of=5)
     is_active: bool = True
     # After a visit of this type is marked seen, the patient is texted to come back.
     recall_after_days: int | None = Field(default=None, ge=7, le=730, examples=[180])
@@ -26,6 +29,9 @@ class ServiceView(BaseModel):
     name: str
     description: str
     duration_minutes: int
+    category: str = ""
+    price_display: str = ""
+    buffer_minutes: int = 0
     is_active: bool
     recall_after_days: int | None = None
     provider_ids: list[UUID] = []

@@ -18,7 +18,7 @@ async def appointment_minutes(
     service_id: UUID | None,
     provider_id: UUID | None = None,
 ) -> int:
-    """How long an appointment of this type lasts; the clinic's usual length without one.
+    """Time reserved for a service and its buffer; the clinic's usual length without one.
     A type only some doctors do is refused for anyone else."""
     if service_id is None:
         return settings.scheduling.default_appointment_minutes
@@ -27,7 +27,7 @@ async def appointment_minutes(
         raise NotFoundError()
     if provider_id is not None and service.provider_ids and provider_id not in service.provider_ids:
         raise NotThisDoctorError()
-    return service.duration_minutes
+    return service.duration_minutes + service.buffer_minutes
 
 
 def booking_window(

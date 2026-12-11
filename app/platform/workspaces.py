@@ -41,7 +41,7 @@ from app.platform.policies import PlatformContext, PlatformPermission, require_p
 from app.platform.templates import template_defaults
 from app.rbac.service import seed_roles
 from app.settings.defaults import DEFAULT_LOCATION_NAME, DEFAULT_TIMEZONE
-from app.settings.industries import BusinessType
+from app.settings.industries import SALON_TEMPLATES, BusinessType
 from app.settings.models import TenantSettings
 from app.tenants.models import Tenant
 from app.tenants.readiness import NotReadyError, TenantReadinessService
@@ -201,7 +201,10 @@ class WorkspaceService:
             # Keep retries compatible with keys issued before industries were introduced.
             payload.pop("business_type")
         elif command.template_id is not None:
-            raise ValidationFailedError([("template_id", "Choose the built-in Med Spa template.")])
+            raise ValidationFailedError(
+                [("template_id", "Use the template for this business type.")]
+            )
+        salon = SALON_TEMPLATES.get(command.business_type)
         request_digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         warnings: list[Warning] = []
 
@@ -280,8 +283,10 @@ class WorkspaceService:
                         name=item.name,
                         duration_minutes=item.minutes,
                         description=item.description,
+                        category=salon.services[index][0] if salon else "",
+                        is_active=salon is None,
                     )
-                    for item in defaults.services
+                    for index, item in enumerate(defaults.services)
                 ]
             )
             account = await ensure_account(session, command.owner.email, command.owner.display_name)
@@ -368,7 +373,11 @@ class WorkspaceService:
                     "pointed at this application automatically.",
                 )
             )
-        if command.go_live:
+        if command.go_live and salon:
+            warnings.append(
+                Warning(step="go_live", message="Review the business setup before activating.")
+            )
+        elif command.go_live:
             try:
                 await TenantReadinessService(self._sessions, self._settings).set_live(
                     PlatformActor(context, tenant_id), True

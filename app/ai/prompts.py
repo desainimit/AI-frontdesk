@@ -15,7 +15,13 @@ from app.languages import language as registry_language
 from app.safety import handover
 from app.safety.numbers import clinic_country
 from app.settings.defaults import DEFAULT_INSTRUCTIONS
-from app.settings.industries import MED_SPA_BOOKING, MED_SPA_SAFETY, BusinessType
+from app.settings.industries import (
+    INDUSTRIES,
+    MED_SPA_BOOKING,
+    MED_SPA_SAFETY,
+    SALON_TEMPLATES,
+    BusinessType,
+)
 from app.settings.schemas import HoursSettings, ReceptionistSettings
 
 # Turns shown word for word; older ones reach the model as a summary.
@@ -205,6 +211,27 @@ POLICY_NO_BOOKING = POLICY.replace(
     "Appointments\n- You cannot book, move or cancel appointments here. For any of those, "
     "offer a message for the team (create_ticket) or, on a call, to put them through.\n\n",
 )
+
+SALON_BOOKING = """Booking a new appointment
+1. Identify the configured service first. Ask one question only if it changes the choice.
+   Use the same service_id to check availability and propose the booking. Leave visit_type
+   out for an ordinary salon or wellness booking. Pass moving=true and use the original
+   service and staff member when checking time for a reschedule.
+2. Use the client's preferred staff member, location and time when given. Check actual
+   staff availability for the service. When the client has no preference, offer eligible staff.
+"""
+
+SALON_POLICY = """For this business, use the industry terminology below in conversation.
+Tool names and fields may still use clinic, patient or doctor; that is their internal vocabulary.
+Give only confirmed service descriptions, duration, prices and currencies, staff, policies
+and preparation. Suggest an active service if it matches what the client asks for.
+Never give a diagnosis, assess pain, make medical claims or promise results. Refer concerns
+about suitability or adverse reactions to the team and follow the emergency policy when needed.
+Only propose one configured service with one staff member per booking. Use a configured
+combined service for add-ons if available. Take a message for waitlist requests, group
+attendance, multiple staff, an unconfigured add-on, a package purchase or a recurring
+series. A message reserves nothing.
+"""
 
 VOICE = """You are on a phone call: everything you write is spoken aloud. You are a calm,
 polite receptionist who has done this job for years: a real person on the phone, not a
@@ -619,6 +646,26 @@ def prompt_parts(
             start = policy.index("Booking a new appointment")
             policy = policy[:start] + MED_SPA_BOOKING + policy[policy.index("3. Offer two times") :]
         policy += "\n\n" + MED_SPA_SAFETY
+    elif settings.business_type in SALON_TEMPLATES:
+        industry = INDUSTRIES[settings.business_type]
+        policy = policy.replace("the receptionist of a clinic", "the receptionist of a business")
+        style = style.replace(
+            "- No time suits them: offer the waiting list (join_waitlist); a cancelled time is\n"
+            "  texted to them.",
+            "- No time suits them: offer to take a message for the team.",
+        )
+        policy = (
+            policy[: policy.index("Insurance\n")]
+            + policy[policy.index("Taking a message (create_ticket)\n") :]
+        )
+        if settings.receptionist.can_book:
+            start = policy.index("Booking a new appointment")
+            policy = policy[:start] + SALON_BOOKING + policy[policy.index("3. Offer two times") :]
+        policy += (
+            f"\n\nIndustry: {industry.display_name}. Use {industry.person.lower()} and "
+            f"{industry.provider.lower()} unless the business uses another appropriate title.\n"
+            + SALON_POLICY
+        )
     fixed = "\n\n".join(
         (
             policy,

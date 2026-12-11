@@ -92,6 +92,7 @@ class CallDirectoryService:
                         "name": row.name,
                         "description": row.description[:500] or None,
                         "duration_minutes": str(row.duration_minutes),
+                        **row.public_details(),
                     }
                     for row in services
                 ]

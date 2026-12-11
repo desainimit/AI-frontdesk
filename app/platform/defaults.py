@@ -12,7 +12,7 @@ from app.identity.sessions import platform_scope
 from app.platform.models import PlatformAuditEvent, PlatformSettings
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 from app.settings.defaults import DEFAULT_SERVICES, default_settings
-from app.settings.industries import BusinessType
+from app.settings.industries import SALON_TEMPLATES, BusinessType
 from app.settings.schemas import (
     CallSettings,
     ClinicConfiguration,
@@ -65,7 +65,7 @@ class WorkspaceDefaults(BaseModel):
                 for field in ("greeting", "instructions", "unknown_answer")
             }
         )
-        if business_type == BusinessType.MED_SPA and timezone.startswith("Europe/"):
+        if business_type != BusinessType.CLINIC and timezone.startswith("Europe/"):
             receptionist.disclose_ai = True
         return ClinicConfiguration(
             business_type=business_type,
@@ -104,6 +104,24 @@ def product_defaults(business_type: BusinessType = BusinessType.CLINIC) -> Works
             "Pricing question",
             "Practitioner callback",
             "Follow-up",
+            "Other",
+        ]
+    elif template := SALON_TEMPLATES.get(business_type):
+        services = [
+            DefaultService(name=name, minutes=minutes) for _, name, minutes in template.services
+        ]
+        document.hours.windows = []
+        document.receptionist.instructions = (
+            f"{template.booking_questions}\n\n"
+            "If you cannot complete a booking, ask for the client's name and best callback "
+            "number only if you do not already have them. Note the request and preferred time."
+        )
+        document.tickets.categories = [
+            "Booking request",
+            "Service inquiry",
+            "Pricing question",
+            "Waitlist inquiry",
+            "Callback request",
             "Other",
         ]
     return WorkspaceDefaults(

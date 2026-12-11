@@ -50,6 +50,7 @@ from app.conversation.state import (
 from app.core.database.unit_of_work import UnitOfWork
 from app.core.errors import ApplicationError
 from app.notifications.templates import when
+from app.settings.industries import SALON_TEMPLATES
 
 Action = Literal["book_appointment", "cancel_appointment", "reschedule_appointment"]
 
@@ -501,6 +502,7 @@ class AppointmentFlow:
         self, session: Session, state: ConversationState, payload: BaseModel
     ) -> BaseModel:
         command = AvailabilityInput.model_validate(payload.model_dump())
+        salon = session.configuration.business_type in SALON_TEMPLATES
         if command.visit_type is not None:
             state.visit_type = command.visit_type
         if (
@@ -511,8 +513,12 @@ class AppointmentFlow:
             # "माता जी" is who they are, not a name: the name is asked before booking.
             state.booking_for = command.patient_name.strip()
         # The model may leave out `moving` after listing what they have booked.
-        moving = command.moving or (state.listed_own_appointments and command.visit_type is None)
+        moving = command.moving or (
+            not salon and state.listed_own_appointments and command.visit_type is None
+        )
         if not moving:
+            if salon and command.service_id is None:
+                return Outcome(status="service_required", next="ask_which_configured_service")
             asked = await self._ask_visit_type_first(session, state)
             if asked is not None:
                 return asked
@@ -520,7 +526,7 @@ class AppointmentFlow:
         _note_named_doctor(doctors, state)
         provider_id = command.provider_id
         undecided = len(doctors) > 1 and not state.doctor_settled and state.chosen_doctor is None
-        if not moving and undecided:
+        if not moving and undecided and (not salon or provider_id is None):
             # Several doctors and the caller has not chosen: on 30 Oct the model took the
             # first one without a word. Who is free comes first, then the caller picks.
             state.doctor_settled = True
@@ -577,7 +583,11 @@ class AppointmentFlow:
         """A new booking starts with what kind of visit it is: a first visit, a follow-up
         or something else. It decides the service and, for a follow-up, the doctor.
         Asked once; if it is still not known, the booking goes on without it."""
-        if state.visit_type is not None or state.visit_type_asked:
+        if (
+            session.configuration.business_type in SALON_TEMPLATES
+            or state.visit_type is not None
+            or state.visit_type_asked
+        ):
             return None
         state.visit_type_asked = True
         last = await self._last_visit(session, state)
@@ -644,6 +654,19 @@ class AppointmentFlow:
         pool = [doctor for doctor in doctors if doctor.get("id")]
         if not pool:
             return Outcome(status="doctor_needed", next="list_providers_then_check_again")
+        salon = session.configuration.business_type in SALON_TEMPLATES
+        if salon and command.service_id:
+            services = cast(list[dict[str, Any]], (session.directory or {}).get("services") or [])
+            allowed = next(
+                (
+                    item.get("only_doctor_ids")
+                    for item in services
+                    if item.get("id") == str(command.service_id)
+                ),
+                None,
+            )
+            if allowed:
+                pool = [doctor for doctor in pool if doctor["id"] in allowed]
         last = None
         if state.visit_type == "follow_up":
             last = ((await self._last_visit(session, state)) or {}).get("provider_id")
@@ -654,7 +677,7 @@ class AppointmentFlow:
                 if _fits(doctor, command.specialty) or str(doctor["id"]) == last
             ]
             pool = fitting or pool
-        elif last is None and len(pool) > OFFERED_DOCTORS:
+        elif not salon and last is None and len(pool) > OFFERED_DOCTORS:
             kinds = list(
                 dict.fromkeys(
                     str(doctor.get("specialty") or "").strip()
@@ -803,6 +826,11 @@ class AppointmentFlow:
                     "provider_id": str(row.provider_id),
                     "doctor": row.provider_name or "",
                     "service": row.service_name or "",
+                    **(
+                        {"service_id": str(row.service_id)}
+                        if row.service_id and session.configuration.business_type in SALON_TEMPLATES
+                        else {}
+                    ),
                     # Said the way a receptionist says it; starts_at is for the tools.
                     "when": said(session, row.starts_at, timezone, state.language),
                     "starts_at": row.starts_at.isoformat(),
@@ -896,6 +924,11 @@ class AppointmentFlow:
         provider_id: UUID
         if action == "book_appointment":
             booking = BookInput.model_validate(payload.model_dump())
+            if (
+                session.configuration.business_type in SALON_TEMPLATES
+                and booking.service_id is None
+            ):
+                return Outcome(status="service_required", next="ask_which_configured_service")
             provider_id = booking.provider_id
             if booking.visit_type is not None:
                 state.visit_type = booking.visit_type
@@ -995,6 +1028,8 @@ class AppointmentFlow:
         self, session: Session, state: ConversationState, payload: BaseModel
     ) -> BaseModel:
         """No time suits: they wait for one, and a cancelled one is texted to them."""
+        if session.configuration.business_type in SALON_TEMPLATES:
+            return Outcome(status="not_available", next="offer_to_take_a_message")
         command = WaitlistInput.model_validate(payload.model_dump())
         if not session.writes:
             return Outcome(status="test_mode", say=spoken(state.language, "test_mode"))

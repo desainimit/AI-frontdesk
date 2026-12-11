@@ -11,7 +11,7 @@ from app.platform.defaults import product_defaults
 from app.safety.engine import SafetyEngine
 from app.safety.numbers import emergency_lines
 from app.settings.defaults import default_settings
-from app.settings.industries import INDUSTRIES, BusinessType
+from app.settings.industries import INDUSTRIES, SALON_TEMPLATES, BusinessType
 from app.settings.schemas import ClinicConfiguration, SettingsSection
 
 
@@ -45,8 +45,20 @@ def test_policy_composes_industry_with_actual_booking_capability(
         assert [s.name for s in defaults.services] == ["Consultation"]
         assert not config.hours.windows
         assert "Doctor Rao, our GP" not in policy
-    else:
+    elif industry == BusinessType.CLINIC:
         assert defaults.services[0].name == "New patient visit"
+    else:
+        assert INDUSTRIES[industry].display_name in policy
+        assert "Never give a diagnosis" in policy
+        assert "Doctor Rao, our GP" not in policy
+        assert not config.hours.windows
+        assert not config.scheduling.ask_date_of_birth
+        assert [service.name for service in defaults.services] == [
+            name for _, name, _ in SALON_TEMPLATES[industry].services
+        ]
+        assert (
+            SALON_TEMPLATES[industry].booking_questions in INDUSTRIES[industry].knowledge_template
+        )
 
 
 @pytest.mark.parametrize(
