@@ -199,7 +199,7 @@ class Settings(BaseSettings):
     safety_semantic_enabled: bool = True
     # On calls: read how the caller seems and let it shape the reply and the voice.
     caller_mood_enabled: bool = True
-    product_name: str = "AI Frontdesk"
+    product_name: str = "Voxteron"
     support_email: str = ""
     # The apps providers connect their own calendars through.
     google_calendar_client_id: str = ""

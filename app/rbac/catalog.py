@@ -82,7 +82,7 @@ _LABELS = {
     Permission.INTEGRATION_READ: "View phone and provider status",
     Permission.INTEGRATION_MANAGE: "Manage phone and provider connections",
     Permission.AUDIT_READ: "View the activity log",
-    Permission.SUPPORT_USE: "Ask Receptra support for help",
+    Permission.SUPPORT_USE: "Ask Voxteron support for help",
 }
 _GROUPS = {
     "tenant": "Clinic",

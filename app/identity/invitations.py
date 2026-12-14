@@ -179,7 +179,7 @@ class InvitationService:
             self._settings,
             challenge,
             user.email,
-            f"You are invited to {tenant.name if tenant else 'a workspace'} on AI Frontdesk",
+            f"You are invited to {tenant.name if tenant else 'a workspace'} on Voxteron",
             f"Hello {user.display_name},\n\n"
             f"You have been invited to {tenant.name if tenant else 'a workspace'}"
             f"{f' as {role.name}' if role else ''}.\n\n"

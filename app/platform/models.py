@@ -91,7 +91,7 @@ class PlatformSettings(TimestampMixin, Base):
         ),
     )
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
-    product_name: Mapped[str] = mapped_column(String(100), default="AI Frontdesk")
+    product_name: Mapped[str] = mapped_column(String(100), default="Voxteron")
     support_email: Mapped[str] = mapped_column(String(254), default="", server_default="")
     # How long a platform administrator stays signed in.
     session_minutes: Mapped[int] = mapped_column(Integer, default=30, server_default="30")

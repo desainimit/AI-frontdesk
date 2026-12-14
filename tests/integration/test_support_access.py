@@ -283,7 +283,7 @@ async def test_administrator_changes_are_attributed_and_safe_to_retry(
         assert renamed.status_code == 200, renamed.text
         assert (await client.get("tenants/current")).json()["name"] == "Renamed Clinic"
         history = (await client.get("settings/history")).json()["items"]
-        assert history[0]["changed_by"] == "AI Frontdesk support"
+        assert history[0]["changed_by"] == "Voxteron support"
         location = await client.post(
             "locations", json={"name": "Support Clinic", "timezone": "Asia/Kolkata"}
         )

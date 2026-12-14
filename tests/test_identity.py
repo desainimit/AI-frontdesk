@@ -161,10 +161,10 @@ def test_setup_gives_a_scannable_image_and_a_standard_uri() -> None:
     uri = provisioning_uri("Owner@Clinic.test", "JBSWY3DPEHPK3PXP")
     parts = urlsplit(uri)
     assert parts.scheme == "otpauth" and parts.netloc == "totp"
-    assert unquote(parts.path) == "/AI Frontdesk:Owner@Clinic.test"
+    assert unquote(parts.path) == "/Voxteron:Owner@Clinic.test"
     assert parse_qs(parts.query) == {
         "secret": ["JBSWY3DPEHPK3PXP"],
-        "issuer": ["AI Frontdesk"],
+        "issuer": ["Voxteron"],
         "algorithm": ["SHA1"],
         "digits": ["6"],
         "period": ["30"],
