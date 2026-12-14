@@ -21,7 +21,9 @@ async def seed_settings(
         row = TenantSettings(
             tenant_id=tenant.id,
             version=1,
-            document=default_settings(tenant.name, timezone).model_dump(mode="json"),
+            document=default_settings(tenant.name, timezone).model_dump(
+                mode="json", exclude={"business_type"}
+            ),
         )
         session.add(row)
         await session.flush()

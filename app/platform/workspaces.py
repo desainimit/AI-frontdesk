@@ -24,7 +24,7 @@ from app.auth.context import ActorType
 from app.calls.models import PhoneNumber
 from app.clinic.models import Service
 from app.core.database.rls import set_tenant_scope
-from app.core.errors import ApplicationError, ConflictError, NotFoundError
+from app.core.errors import ApplicationError, ConflictError, NotFoundError, ValidationFailedError
 from app.core.settings import Settings
 from app.events.idempotency import IdempotencyConflictError, InvalidIdempotencyKeyError
 from app.identity.invitations import InvitationService, ensure_account, membership_state
@@ -34,12 +34,14 @@ from app.identity.tokens import digest_token
 from app.integrations.service import PlatformActor
 from app.integrations.verifiers import ProviderNumber
 from app.locations.models import Location
+from app.platform.defaults import product_defaults
 from app.platform.models import PlatformAuditEvent, WorkspaceCreation
 from app.platform.phones import PlatformPhoneService
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 from app.platform.templates import template_defaults
 from app.rbac.service import seed_roles
 from app.settings.defaults import DEFAULT_LOCATION_NAME, DEFAULT_TIMEZONE
+from app.settings.industries import SALON_TEMPLATES, BusinessType
 from app.settings.models import TenantSettings
 from app.tenants.models import Tenant
 from app.tenants.readiness import NotReadyError, TenantReadinessService
@@ -62,6 +64,7 @@ class Owner(BaseModel):
 class NewWorkspace(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=200)
+    business_type: BusinessType = BusinessType.CLINIC
     timezone: str = DEFAULT_TIMEZONE
     address: str = Field(default="", max_length=1000)
     # The clinic's own contact number, shown to callers who ask. Not the AI line.
@@ -95,6 +98,7 @@ class OwnerView(BaseModel):
 
 class WorkspaceView(BaseModel):
     id: UUID
+    business_type: BusinessType = BusinessType.CLINIC
     name: str
     is_active: bool
     service_state: Literal["setup", "live"]
@@ -168,6 +172,7 @@ class WorkspaceService:
         return WorkspaceView(
             id=tenant.id,
             name=tenant.name,
+            business_type=BusinessType((document or {}).get("business_type", BusinessType.CLINIC)),
             is_active=tenant.is_active,
             service_state=tenant.service_state,  # pyright: ignore[reportArgumentType]
             created_at=tenant.created_at,
@@ -191,9 +196,16 @@ class WorkspaceService:
     ) -> CreatedWorkspace:
         require_platform_permission(context, PlatformPermission.TENANT_CREATE)
         key_digest = _key_digest(key)
-        request_digest = hashlib.sha256(
-            json.dumps(command.model_dump(mode="json"), sort_keys=True).encode()
-        ).hexdigest()
+        payload = command.model_dump(mode="json")
+        if command.business_type == BusinessType.CLINIC:
+            # Keep retries compatible with keys issued before industries were introduced.
+            payload.pop("business_type")
+        elif command.template_id is not None:
+            raise ValidationFailedError(
+                [("template_id", "Use the template for this business type.")]
+            )
+        salon = SALON_TEMPLATES.get(command.business_type)
+        request_digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         warnings: list[Warning] = []
 
         # The phone service is asked before anything is written, so the number can be
@@ -238,7 +250,11 @@ class WorkspaceService:
                 await set_tenant_scope(session, tenant.id)
                 return CreatedWorkspace(workspace=await self._view(session, tenant), warnings=[])
 
-            defaults = await template_defaults(session, command.template_id)
+            defaults = (
+                await template_defaults(session, command.template_id)
+                if command.business_type == BusinessType.CLINIC
+                else product_defaults(command.business_type)
+            )
             tenant_id, owner_id, location_id = uuid4(), uuid4(), uuid4()
             await set_tenant_scope(session, tenant_id)
             # Managing the clinic works at once; calls start when it goes live.
@@ -246,17 +262,31 @@ class WorkspaceService:
             session.add(tenant)
             await session.flush()
             roles = await seed_roles(session, tenant_id)
-            document = defaults.settings_for(command.name, command.timezone)
+            document = defaults.settings_for(command.name, command.timezone, command.business_type)
             document.clinic.address, document.clinic.phone = command.address, command.phone
             session.add(
                 TenantSettings(
-                    tenant_id=tenant_id, version=1, document=document.model_dump(mode="json")
+                    tenant_id=tenant_id,
+                    version=1,
+                    document=document.model_dump(
+                        mode="json",
+                        exclude={"business_type"}
+                        if command.business_type == BusinessType.CLINIC
+                        else None,
+                    ),
                 )
             )
             session.add_all(
                 [
-                    Service(tenant_id=tenant_id, name=item.name, duration_minutes=item.minutes)
-                    for item in defaults.services
+                    Service(
+                        tenant_id=tenant_id,
+                        name=item.name,
+                        duration_minutes=item.minutes,
+                        description=item.description,
+                        category=salon.services[index][0] if salon else "",
+                        is_active=salon is None,
+                    )
+                    for index, item in enumerate(defaults.services)
                 ]
             )
             account = await ensure_account(session, command.owner.email, command.owner.display_name)
@@ -276,7 +306,9 @@ class WorkspaceService:
                     Location(
                         id=location_id,
                         tenant_id=tenant_id,
-                        name=DEFAULT_LOCATION_NAME,
+                        name=DEFAULT_LOCATION_NAME
+                        if command.business_type == BusinessType.CLINIC
+                        else "Main location",
                         timezone=command.timezone,
                         address=command.address,
                         phone=command.phone,
@@ -341,7 +373,11 @@ class WorkspaceService:
                     "pointed at this application automatically.",
                 )
             )
-        if command.go_live:
+        if command.go_live and salon:
+            warnings.append(
+                Warning(step="go_live", message="Review the business setup before activating.")
+            )
+        elif command.go_live:
             try:
                 await TenantReadinessService(self._sessions, self._settings).set_live(
                     PlatformActor(context, tenant_id), True

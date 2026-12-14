@@ -14,6 +14,7 @@ from app.ai.catalog import APPOINTMENT_TOOLS, SAFE_READ_TOOLS, SUPPORT_TOOLS
 from app.calls.verification import VerificationPolicy
 from app.conversation.locales import LanguagePolicy
 from app.languages import as_speaker, family, known, normalize, pack
+from app.settings.industries import BusinessType
 
 # A greeting's places for the assistant's name and the clinic's.
 ASSISTANT, CLINIC = "{assistant}", "{clinic}"
@@ -364,6 +365,7 @@ class TicketSettings(Section):
 class ClinicConfiguration(Section):
     """Everything in `tenant_settings.document`."""
 
+    business_type: BusinessType = BusinessType.CLINIC
     clinic: ClinicSettings
     hours: HoursSettings
     receptionist: ReceptionistSettings

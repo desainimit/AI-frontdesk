@@ -4,17 +4,22 @@ from collections.abc import Callable
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
 from app.ai.llm.base import ChatRequest, LLMUnavailableError, ToolCall, ToolResult
 from app.ai.models import AiTurn
 from app.appointments.models import Appointment
 from app.appointments.service import AppointmentService
+from app.clinic.schemas import ServiceCommand
+from app.clinic.service import ClinicService
 from app.core.database.unit_of_work import UnitOfWork
 from app.messaging.service import ConversationService, InboundTexts, StaffText, TextAssistant
 from app.messaging.test_chat import TestChat
 from app.notifications.models import OutboundMessage
 from app.patients.models import Patient
 from app.patients.service import PatientService
+from app.settings.industries import BusinessType
+from app.settings.models import TenantSettings
 from app.settings.schemas import SettingsSection
 from app.settings.service import SettingsService
 from app.tickets.service import NewTicket, TicketService, TicketText, UpdateTicket
@@ -25,7 +30,7 @@ from tests.integration.test_tenancy import pytestmark as pytestmark
 from tests.integration.test_tenancy import tenancy as tenancy
 
 
-def book_first_offered(request: ChatRequest) -> Step:
+def book_first_offered(request: ChatRequest) -> list[ToolCall]:
     offered = request.turns[-1]
     assert isinstance(offered, ToolResult) and offered.content["status"] == "available"
     slot = offered.content["items"][0]
@@ -90,16 +95,80 @@ async def test_gujarati_booking_requires_current_explicit_confirmation(
     assert await other.list(tenancy.context(tenancy.b), 10, 0) == []
 
 
+async def test_nail_salon_text_booking_uses_the_configured_service(tenancy: TenancyFixture) -> None:
+    clinic = await Clinic(tenancy).open()
+    async with tenancy.admin.begin() as db:
+        config = (
+            await db.scalars(
+                select(TenantSettings).where(TenantSettings.tenant_id == clinic.tenant_id)
+            )
+        ).one()
+        config.document = {**config.document, "business_type": BusinessType.NAIL_SALON}
+    service = await ClinicService(UnitOfWork(clinic.sessions)).save_service(
+        clinic.owner,
+        ServiceCommand(
+            name="Gel manicure with nail art",
+            category="Nail art",
+            duration_minutes=35,
+            buffer_minutes=10,
+            price_display="INR 800-1200",
+            provider_ids=[clinic.provider_id],
+        ),
+    )
+    check = clinic.availability()[0]
+    assert check.arguments is not None
+    arguments = {key: value for key, value in check.arguments.items() if key != "visit_type"}
+
+    def select_service(request: ChatRequest) -> Step:
+        result = request.turns[-1]
+        assert isinstance(result, ToolResult) and result.content["status"] == "service_required"
+        return [ToolCall("c2", "check_availability", {**arguments, "service_id": str(service.id)})]
+
+    def propose(request: ChatRequest) -> Step:
+        call = book_first_offered(request)[0]
+        assert call.arguments is not None
+        return [ToolCall("c3", call.name, {**call.arguments, "service_id": str(service.id)})]
+
+    runtime, model = clinic.runtime(
+        [ToolCall("c1", "check_availability", arguments)], select_service, propose
+    )
+    assistant = TextAssistant(runtime)
+    thread = await clinic.text("Please book a gel manicure with nail art in three days.")
+    await assistant.answer(clinic.tenant_id, thread)
+    assert "Nail Salon" in model.requests[0].system
+    assert "INR 800-1200" in model.requests[0].system
+    assert await clinic.rows(Appointment) == []
+    await clinic.text("YES")
+    await assistant.answer(clinic.tenant_id, thread)
+    booked = (await clinic.rows(Appointment))[0]
+    assert booked.service_id == service.id
+    assert booked.visit_type is None
+    assert (booked.ends_at - booked.starts_at).total_seconds() == 45 * 60
+
+
+@pytest.mark.parametrize("business_type", [BusinessType.CLINIC, BusinessType.MED_SPA])
 async def test_a_patient_books_by_text_and_staff_take_the_thread_over(
     tenancy: TenancyFixture,
+    business_type: BusinessType,
 ) -> None:
     clinic = await Clinic(tenancy).open()
+    if business_type == BusinessType.MED_SPA:
+        async with tenancy.admin.begin() as session:
+            config = (
+                await session.scalars(
+                    select(TenantSettings).where(TenantSettings.tenant_id == clinic.tenant_id)
+                )
+            ).one()
+            config.document = {**config.document, "business_type": business_type.value}
     runtime, model = clinic.runtime(clinic.availability(), book_first_offered)
     assistant = TextAssistant(runtime)
 
     # A known number is that patient; the model only proposes, the server asks.
     thread = await clinic.text("Please book me in with Dr Rao in three days.")
     assert await assistant.answer(clinic.tenant_id, thread) is False
+    assert ("assess eligibility" in model.requests[0].system) == (
+        business_type == BusinessType.MED_SPA
+    )
     asked = (await clinic.rows(OutboundMessage))[-1]
     assert (asked.kind, asked.recipient, asked.sender) == ("reply", PATIENT_NUMBER, clinic.number)
     assert "Dr. Rao" in asked.body and "Shall I book it" in asked.body

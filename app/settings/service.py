@@ -228,4 +228,4 @@ class SettingsService:
                 select(User.display_name).where(User.id == context.actor_id)
             )
             return name or "A team member"
-        return "AI Frontdesk support"
+        return "Voxteron support"

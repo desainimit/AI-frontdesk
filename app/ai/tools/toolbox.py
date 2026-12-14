@@ -137,6 +137,7 @@ def build_tools(
                         "name": row.name,
                         "description": row.description[:300] or None,
                         "minutes": row.duration_minutes,
+                        **row.public_details(),
                         **(
                             {"only_doctor_ids": [str(id) for id in row.provider_ids]}
                             if row.provider_ids

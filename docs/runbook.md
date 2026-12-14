@@ -20,7 +20,8 @@ Leave `COMPOSE_PROFILES` empty for direct connections and set `DATABASE_URL`,
 the Ubuntu Docker host, use `host.docker.internal` and allow connections from the
 backend containers on the private Docker interface.
 
-If Ubuntu PostgreSQL listens only on loopback, run `python3 deploy/host_postgres.py`
+For a new Ubuntu deployment, follow the [host installation steps](fresh-install.md#ubuntu-with-host-postgresql-and-caddy).
+For a network-only change, run `python3 deploy/host_postgres.py`
 from the BE repository after the Docker network and setup image exist. Review the
 cluster, database, listener and authentication rule. Run again with `--apply`
 when a brief restart of that cluster is acceptable. Set the host in all three

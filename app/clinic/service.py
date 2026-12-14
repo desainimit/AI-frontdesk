@@ -59,7 +59,12 @@ class ClinicService:
                     row = await tx.schedule.service(identity, lock=True)
                     if row is None:
                         raise NotFoundError()
-                    for field, value in command.model_dump().items():
+                    omitted = {
+                        "category",
+                        "price_display",
+                        "buffer_minutes",
+                    } - command.model_fields_set
+                    for field, value in command.model_dump(exclude=omitted).items():
                         setattr(row, field, value)
                 await tx.schedule.flush()
                 AuditService(tx.audit).record(

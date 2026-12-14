@@ -15,7 +15,7 @@ from app.core.security.encryption import SecretCipher
 from app.core.settings import Settings
 from app.identity.models import AccountMfa
 
-ISSUER = "AI Frontdesk"
+ISSUER = "Voxteron"
 MAX_FAILED_ATTEMPTS = 5
 LOCK_MINUTES = 15
 

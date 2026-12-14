@@ -25,6 +25,7 @@ from app.core.database.rls import set_tenant_scope
 from app.locations.models import Location
 from app.patients.models import Patient
 from app.providers.models import Provider
+from app.settings.industries import SALON_TEMPLATES
 from app.settings.schemas import ClinicConfiguration
 
 logger = logging.getLogger(__name__)
@@ -165,8 +166,8 @@ async def clinic_directory(
                 .order_by(Provider.display_name)
                 .limit(MAX_LISTED)
             )
-            services = await session.execute(
-                select(Service.id, Service.name, Service.duration_minutes, Service.provider_ids)
+            services = await session.scalars(
+                select(Service)
                 .where(Service.tenant_id == tenant_id, Service.is_active.is_(True))
                 .order_by(Service.name)
                 .limit(MAX_LISTED)
@@ -195,6 +196,12 @@ async def clinic_directory(
                         "id": str(row.id),
                         "name": row.name,
                         "minutes": row.duration_minutes,
+                        **row.public_details(),
+                        **(
+                            {"description": row.description[:300]}
+                            if row.description and configuration.business_type in SALON_TEMPLATES
+                            else {}
+                        ),
                         # Only these doctors do it; without it, any doctor does.
                         **(
                             {"only_doctor_ids": [str(id) for id in row.provider_ids]}

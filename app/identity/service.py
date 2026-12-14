@@ -472,7 +472,7 @@ class IdentityService:
                 self._settings,
                 challenge,
                 account.email,
-                "Reset your AI Frontdesk password",
+                "Reset your Voxteron password",
                 f"Hello {account.display_name},\n\n"
                 "Use this link to choose a new password. It works once and expires in "
                 "30 minutes:\n"
