@@ -12,6 +12,7 @@ from app.ai.runtime import AssistantRuntime
 from app.api.assistant import router as assistant_router
 from app.api.auth import router as auth_router
 from app.api.calendar import router as calendar_router
+from app.api.contact import router as contact_router
 from app.api.domain import router as domain_router
 from app.api.errors import register_error_handlers
 from app.api.health import router as health_router
@@ -141,6 +142,7 @@ def create_app(
     app.include_router(telephony_router)
     app.include_router(settings_router)
     app.include_router(calendar_router)
+    app.include_router(contact_router)
     app.include_router(assistant_router)
     app.include_router(numbers_router)
     app.include_router(support_router)
