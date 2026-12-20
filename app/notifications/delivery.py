@@ -1,8 +1,7 @@
 """The worker's side of notifications: take one due message and send it.
 
-Email goes through the platform's email server. Texts go through the clinic's own phone
-service connection when it has one, otherwise the platform's. A message that cannot be
-sent is retried with growing pauses, then marked failed with a short reason.
+Email goes through the platform's email server. Texts use the account that owns the sender.
+Failed sends are retried with increasing delays before recording the failure.
 """
 
 import asyncio
@@ -17,6 +16,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.calls.models import PhoneNumber
 from app.core.settings import Settings
 from app.events.providers import (
     PermanentProviderError,
@@ -62,6 +62,20 @@ class _Claimed:
     via: str = "sms"
     provider: str = "twilio"
     integration_id: UUID | None = None
+
+
+async def twilio_message_account(session: AsyncSession, row: OutboundMessage) -> UUID | None:
+    if row.integration_id or not row.sender:
+        return row.integration_id
+    # Older Twilio jobs predate the integration_id column. Only the matching sender
+    # can supply their account, never the business's new main line.
+    return await session.scalar(
+        select(PhoneNumber.integration_id).where(
+            PhoneNumber.tenant_id == row.tenant_id,
+            PhoneNumber.number == row.sender,
+            PhoneNumber.telephony_provider == "twilio",
+        )
+    )
 
 
 class MessageDelivery:
@@ -119,7 +133,9 @@ class MessageDelivery:
                 row.messaging_service,
                 row.via,
                 row.telephony_provider,
-                row.integration_id,
+                await twilio_message_account(session, row)
+                if row.channel == "sms" and row.telephony_provider == "twilio"
+                else row.integration_id,
             )
 
     async def _send_email(self, message: _Claimed) -> None:
@@ -136,7 +152,11 @@ class MessageDelivery:
     async def _twilio(
         self, client: httpx.AsyncClient, message: _Claimed
     ) -> tuple[httpx.Response, PaidBy]:
-        connection = await self._resolver.active(message.tenant_id, "telephony")
+        connection = (
+            await self._resolver.active(message.tenant_id, "telephony")
+            if message.integration_id or not message.sender
+            else None
+        )
         if message.integration_id and (
             connection is None or message.integration_id != connection.integration_id
         ):

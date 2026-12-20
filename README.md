@@ -101,6 +101,7 @@ at a disposable database, never a development one.
 
 ## More
 
+- [Voxteron CI and coordinated releases from master](docs/continuous-delivery.md)
 - [Runbook: deploying, upgrading, backups, what to watch](docs/runbook.md)
 - [The receptionist: calls, text messages, tickets](docs/assistant.md)
 - [Gujarati conversations and voice setup](docs/gujarati.md)

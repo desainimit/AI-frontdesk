@@ -252,13 +252,19 @@ async def test_a_caller_who_hung_up_without_a_word_is_called_back(
         await set_tenant_scope(session, tenancy.a.tenant_id)
         tickets = (
             await session.scalars(
-                select(Ticket).where(Ticket.contact == caller, Ticket.category == "missed_call")
+                select(Ticket).where(
+                    Ticket.tenant_id == tenancy.a.tenant_id,
+                    Ticket.contact == caller,
+                    Ticket.category == "missed_call",
+                )
             )
         ).all()
         texts = (
             await session.scalars(
                 select(OutboundMessage).where(
-                    OutboundMessage.recipient == caller, OutboundMessage.kind == "missed_call"
+                    OutboundMessage.tenant_id == tenancy.a.tenant_id,
+                    OutboundMessage.recipient == caller,
+                    OutboundMessage.kind == "missed_call",
                 )
             )
         ).all()

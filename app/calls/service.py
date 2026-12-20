@@ -117,10 +117,6 @@ class CallService:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self.sessions = sessions
 
-    async def tenant_for_number(self, number: str) -> UUID | None:
-        binding = await self.number_binding(number, "twilio")
-        return binding[0] if binding else None
-
     async def number_binding(self, number: str, provider: str) -> tuple[UUID, UUID | None] | None:
         """Untrusted routing hint until the provider signature has been checked."""
         async with self.sessions.begin() as session:

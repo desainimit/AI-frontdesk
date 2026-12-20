@@ -6,10 +6,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     services:
       postgres:
         image: pgvector/pgvector:pg17-bookworm
@@ -35,8 +39,10 @@ jobs:
       ENVIRONMENT: development
       RUN_INTEGRATION: "true"
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.19"
           enable-cache: true
@@ -51,9 +57,18 @@ jobs:
       - run: uv run --locked pytest
       - run: uv build
 
+  release-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash -n deploy/release.sh && bash deploy/test-release.sh
+
   compose-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
       COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
       POSTGRES_USER: ci
@@ -64,16 +79,18 @@ jobs:
       WORKER_DATABASE_URL: postgresql+asyncpg://frontdesk_worker:ci-worker-only@postgres:5432/frontdesk_test
       REDIS_URL: redis://redis:6379/0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: docker compose config --quiet
-      # The worker image carries the document-reading libraries; give it time to build.
-      - run: docker compose build
-      - run: docker compose up -d --wait --wait-timeout 180
+      # Setup and API share a single image and tag.
+      - run: docker compose build setup worker
+      - run: docker compose up -d --no-build --wait --wait-timeout 180
       - run: |
           curl --fail --retry 5 --retry-all-errors http://127.0.0.1:8000/health/live
           curl --fail --retry 5 --retry-all-errors http://127.0.0.1:8000/health/ready
-          docker compose run --rm --no-deps setup alembic current
+          docker compose run --rm --no-deps --pull never -T setup alembic current --check-heads
       - if: failure()
-        run: docker compose logs --no-color
+        run: docker compose ps -a
       - if: always()
         run: docker compose down --volumes
