@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.context import RequestContext
+from app.calls.models import PhoneNumber
 from app.notifications.models import OutboundMessage
 
 
@@ -58,7 +59,22 @@ class MessageRepository:
         }
         if available_at is not None:
             values["available_at"] = available_at
-        if channel == "sms" and via == "sms":
+        if channel == "sms" and sender:
+            binding = (
+                await self._session.execute(
+                    select(PhoneNumber.telephony_provider, PhoneNumber.integration_id).where(
+                        PhoneNumber.tenant_id == self._tenant_id,
+                        PhoneNumber.number == sender,
+                        PhoneNumber.is_active.is_(True),
+                    )
+                )
+            ).first()
+            if binding is None:
+                # A reply to a released line must never be sent from another account.
+                values.update(status="failed", last_error="not_configured")
+            else:
+                values.update(telephony_provider=binding[0], integration_id=binding[1])
+        if channel == "sms" and via == "sms" and values.get("telephony_provider") != "telnyx":
             from app.settings.store import load_settings
 
             service = (await load_settings(self._session, self._tenant_id)).notifications

@@ -57,6 +57,7 @@ from app.integrations.verifiers import (
     ProviderUnavailableError,
     ProviderVerifier,
     Verification,
+    provider_numbers,
 )
 from app.platform.models import PlatformAuditEvent
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
@@ -246,6 +247,7 @@ class PhoneBindingView(BaseModel):
     # Callback addresses to set on the number at the provider; never changed by us.
     voice_webhook_url: str
     status_callback_url: str
+    sms_webhook_url: str
 
 
 def _version_view(row: CredentialVersion, now: datetime) -> CredentialVersionView:
@@ -782,7 +784,7 @@ class IntegrationService:
                 )
             )
         try:
-            numbers = await self._verifier.twilio_numbers(account, secrets)
+            numbers = await provider_numbers(self._verifier, row.provider, account, secrets)
         except ProviderUnavailableError:
             raise ProviderCheckUnavailableError() from None
         return [
@@ -802,7 +804,9 @@ class IntegrationService:
             account, active_version = row.account_identifier or "", row.active_version_id
         try:
             # Ownership is proven by the provider, never by a pasted number.
-            owned = await self._verifier.twilio_numbers(account, secrets, command.number)
+            owned = await provider_numbers(
+                self._verifier, row.provider, account, secrets, command.number
+            )
         except ProviderUnavailableError:
             raise ProviderCheckUnavailableError() from None
         match = next((item for item in owned if item.number == command.number), None)
@@ -837,9 +841,10 @@ class IntegrationService:
                 else:
                     phone.integration_id, phone.provider_number_sid = row.id, match.sid
                     phone.is_active = True
+                phone.telephony_provider = row.provider
                 await session.flush()
                 self._audit(session, scope, "integration_number_bound", row.id)
-                base = self._settings.telephony_public_base_url
+                base = f"{self._settings.telephony_public_base_url}/webhooks/v1/{row.provider}"
                 return PhoneBindingView(
                     id=phone.id,
                     tenant_id=phone.tenant_id,
@@ -847,8 +852,9 @@ class IntegrationService:
                     number=phone.number,
                     provider_number_sid=match.sid,
                     is_active=phone.is_active,
-                    voice_webhook_url=f"{base}/webhooks/v1/twilio/incoming",
-                    status_callback_url=f"{base}/webhooks/v1/twilio/status",
+                    voice_webhook_url=f"{base}/incoming",
+                    status_callback_url=f"{base}/status",
+                    sms_webhook_url=f"{base}/sms",
                 )
         except IntegrityError:
             # The number is already routed to another workspace.

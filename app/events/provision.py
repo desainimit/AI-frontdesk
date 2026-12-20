@@ -217,7 +217,8 @@ async def provision_worker(settings: Settings) -> None:
             # Which numbers each clinic rents, and on whose account; nothing else of them.
             await connection.exec_driver_sql(f"REVOKE ALL ON phone_numbers FROM {quoted}")
             await connection.exec_driver_sql(
-                "GRANT SELECT (id, tenant_id, number, is_active, integration_id, created_at) "
+                "GRANT SELECT (id, tenant_id, number, is_active, integration_id, created_at, "
+                "telephony_provider) "
                 f"ON phone_numbers TO {quoted}"
             )
             await connection.exec_driver_sql("DROP POLICY IF EXISTS number_rental ON phone_numbers")

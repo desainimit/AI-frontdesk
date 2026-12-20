@@ -50,7 +50,7 @@ class PlatformConnection(IdentityMixin, TimestampMixin, Base):
     __tablename__ = "platform_connections"
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('telephony', 'stt', 'tts', 'llm', 'email', "
+            "purpose IN ('telephony', 'telephony_telnyx', 'stt', 'tts', 'llm', 'email', "
             "'google_calendar', 'microsoft_calendar')",
             name="purpose_allowed",
         ),

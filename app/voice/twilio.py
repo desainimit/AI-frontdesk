@@ -3,18 +3,21 @@ import binascii
 import hashlib
 import hmac
 import json
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 from xml.etree.ElementTree import Element, SubElement, tostring
 
+import httpx
 from pydantic import SecretStr
 from twilio.request_validator import RequestValidator  # pyright: ignore[reportMissingTypeStubs]
 
 from app.calls.service import CallContext
 from app.core.settings import Settings
+from app.voice.telephony import MediaStream
 
 STREAM_TOKEN_SECONDS = 300
 
@@ -27,6 +30,7 @@ class TwilioCredentials:
     account.
     """
 
+    provider = "twilio"
     account_sid: str
     auth_token: SecretStr = field(repr=False)
     api_key_sid: str | None = None
@@ -44,6 +48,69 @@ class TwilioCredentials:
         if self.api_key_sid is not None and self.api_key_secret is not None:
             return self.api_key_sid, self.api_key_secret.get_secret_value()
         return self.account_sid, self.auth_token.get_secret_value()
+
+    def instructions(
+        self, settings: Settings, context: CallContext, *, resume: bool = False
+    ) -> str:
+        return twiml(settings, context, self, resume=resume)
+
+    async def update(self, client: httpx.AsyncClient, sid: str, xml: str) -> httpx.Response:
+        if not re.fullmatch(r"CA[0-9a-fA-F]{32}", sid) or not re.fullmatch(
+            r"AC[0-9a-fA-F]{32}", self.account_sid
+        ):
+            raise ValueError("Invalid provider call identifier")
+        return await client.post(
+            f"https://api.twilio.com/2010-04-01/Accounts/{self.account_sid}/Calls/{sid}.json",
+            auth=httpx.BasicAuth(*self.rest_auth),
+            data={"Twiml": xml},
+        )
+
+    def start_stream(
+        self,
+        settings: Settings,
+        tenant_id: UUID,
+        call_id: UUID,
+        connected: dict[str, Any],
+        message: dict[str, Any],
+        path: str,
+    ) -> MediaStream:
+        if connected.get("event") != "connected" or connected.get("protocol") != "Call":
+            raise ValueError("Invalid connection")
+        start = message.get("start", {})
+        stream_sid = start.get("streamSid", "")
+        sid = start.get("callSid", "")
+        candidate = CallContext(tenant_id, call_id, sid, uuid4())
+        params = start.get("customParameters", {})
+        if (
+            message.get("event") != "start"
+            or not re.fullmatch(r"MZ[0-9a-fA-F]{32}", stream_sid)
+            or not re.fullmatch(r"CA[0-9a-fA-F]{32}", sid)
+            or message.get("streamSid") != stream_sid
+            or start.get("accountSid") != self.account_sid
+            or start.get("mediaFormat")
+            != {"encoding": "audio/x-mulaw", "sampleRate": 8000, "channels": 1}
+            or start.get("tracks") != ["inbound"]
+            or not stream_token_valid(settings, candidate, params.get("token", ""), self)
+        ):
+            raise ValueError("Invalid stream binding")
+        return MediaStream(
+            candidate, stream_sid, int(message["sequenceNumber"]), params.get("resume") == "1"
+        )
+
+    def inbound(self, stream: MediaStream, frame: dict[str, Any]) -> tuple[int, str]:
+        if frame.get("streamSid") != stream.stream_id:
+            raise ValueError("Invalid stream")
+        if frame["event"] == "stop":
+            stop = frame.get("stop", {})
+            if (
+                stop.get("callSid") != stream.call.provider_call_id
+                or stop.get("accountSid") != self.account_sid
+            ):
+                raise ValueError("Invalid stop binding")
+        return int(frame["sequenceNumber"]), frame["event"]
+
+    def outbound(self, frame: dict[str, Any]) -> dict[str, Any]:
+        return frame
 
 
 def signature_valid(

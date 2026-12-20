@@ -1,4 +1,7 @@
-"""What Twilio actually charged, read back after each use, and each number's rental.
+"""Reconcile call and text charges with the carrier and track number rental.
+
+Telnyx charges come from signed message events or the call and message resources.
+Keep missing prices unknown, including stream and rental rates.
 
 A call leg or a text is first kept at the list price (app/voice/usage.py). A minute or
 two later Twilio knows its own price; this worker reads it with the account the use
@@ -36,6 +39,7 @@ from app.core.settings import Settings
 from app.events.store import verify_worker_role
 from app.integrations.resolver import TenantIntegrationResolver
 from app.platform.prices import NUMBER_MONTHLY, number_country, number_type, started_minutes
+from app.voice.telnyx import TelnyxCredentials
 from app.voice.twilio import TwilioCredentials
 from app.voice.usage import save_usage, usage_row
 
@@ -71,6 +75,7 @@ class _Claimed:
     ref: str
     paid_by: str
     checks: int
+    service: str = ""
 
 
 @dataclass(frozen=True)
@@ -116,11 +121,21 @@ def _seconds(value: object) -> int:
         return 0
 
 
-class TwilioAccounts:
-    """The Twilio account a use was made on: the platform's, or the clinic's own."""
+class PhoneAccounts:
+    """The carrier account a use was made on: the platform's, or the clinic's own."""
 
     def __init__(self, settings: Settings, resolver: TenantIntegrationResolver) -> None:
         self._settings, self._resolver = settings, resolver
+
+    async def telnyx(self, tenant_id: UUID, paid_by: str) -> TelnyxCredentials | None:
+        if paid_by != "clinic":
+            return (
+                TelnyxCredentials.from_settings(self._settings)
+                if self._settings.platform_telnyx
+                else None
+            )
+        connection = await self._resolver.active(tenant_id, "telephony", "telnyx")
+        return TelnyxCredentials.from_connection(connection) if connection else None
 
     async def for_use(self, tenant_id: UUID, paid_by: str) -> TwilioCredentials | None:
         if paid_by != "clinic":
@@ -154,7 +169,7 @@ class UsageReconciler:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._sessions = sessions
-        self._accounts = TwilioAccounts(settings, resolver)
+        self._accounts = PhoneAccounts(settings, resolver)
         self._transport, self._clock = transport, clock
 
     async def _claim(self) -> _Claimed | None:
@@ -178,17 +193,27 @@ class UsageReconciler:
             row.checks += 1
             row.check_after = now + LEASE
             return _Claimed(
-                row.id, row.tenant_id, row.call_id, row.kind, row.ref, row.paid_by, row.checks
+                row.id,
+                row.tenant_id,
+                row.call_id,
+                row.kind,
+                row.ref,
+                row.paid_by,
+                row.checks,
+                row.service,
             )
 
     async def check_one(self) -> bool:
-        """Read Twilio's price for one use that waits for it. False when none waits."""
+        """Read the carrier price for one use that waits for it. False when none waits."""
         claimed = await self._claim()
         if claimed is None:
             return False
         outcome: _Outcome
         try:
-            account = await self._accounts.for_use(claimed.tenant_id, claimed.paid_by)
+            if claimed.service.startswith("telnyx:"):
+                account = await self._accounts.telnyx(claimed.tenant_id, claimed.paid_by)
+            else:
+                account = await self._accounts.for_use(claimed.tenant_id, claimed.paid_by)
             if account is None:
                 # The account it was made on is gone; the estimate is all there is.
                 outcome = _GiveUp()
@@ -196,7 +221,9 @@ class UsageReconciler:
                 async with httpx.AsyncClient(
                     timeout=TIMEOUT_SECONDS, follow_redirects=False, transport=self._transport
                 ) as client:
-                    if claimed.kind == "phone":
+                    if isinstance(account, TelnyxCredentials):
+                        outcome = await self._telnyx(client, account, claimed)
+                    elif claimed.kind == "phone":
                         outcome = await self._call(client, account, claimed)
                     else:
                         outcome = await self._text(client, account, claimed)
@@ -207,6 +234,34 @@ class UsageReconciler:
             outcome = _Later()
         await self._settle(claimed, outcome)
         return True
+
+    async def _telnyx(
+        self, client: httpx.AsyncClient, account: TelnyxCredentials, claimed: _Claimed
+    ) -> _Outcome:
+        if claimed.kind == "phone":
+            response = await client.get(account.call_url(claimed.ref), headers=account.headers)
+            if response.status_code != 200:
+                return _Later()
+            call = response.json()
+            if call.get("sid") != claimed.ref or call.get("status") not in FINAL_CALL:
+                return _Later()
+            units = started_minutes(_seconds(call.get("duration")))
+            amount, unit = _amount(call.get("price")), _currency(call.get("price_unit"))
+        else:
+            response = await client.get(
+                f"https://api.telnyx.com/v2/messages/{UUID(claimed.ref)}", headers=account.headers
+            )
+            if response.status_code != 200:
+                return _Later()
+            message = response.json()["data"]
+            if message.get("id") != claimed.ref:
+                return _Later()
+            cost: dict[str, Any] = message.get("cost") or {}
+            amount, unit = _amount(cost.get("amount")), _currency(cost.get("currency"))
+            units = _seconds(message.get("parts")) or 1
+        if amount is None or not 0 <= amount < 100_000_000 or unit is None:
+            return _Later()
+        return _Priced(float(units), amount, unit)
 
     async def _call(
         self, client: httpx.AsyncClient, account: TwilioCredentials, claimed: _Claimed
@@ -315,7 +370,7 @@ class NumberRental:
         today: Callable[[], date] = lambda: datetime.now(UTC).date(),
     ) -> None:
         self._sessions = sessions
-        self._accounts = TwilioAccounts(settings, resolver)
+        self._accounts = PhoneAccounts(settings, resolver)
         self._transport, self._today = transport, today
         self._prices: dict[tuple[str, str], tuple[float, dict[str, float], str]] = {}
 
@@ -367,6 +422,7 @@ class NumberRental:
                         PhoneNumber.tenant_id,
                         PhoneNumber.number,
                         PhoneNumber.integration_id,
+                        PhoneNumber.telephony_provider,
                     )
                     .where(
                         PhoneNumber.is_active,
@@ -387,8 +443,24 @@ class NumberRental:
         days = calendar.monthrange(day.year, day.month)[1]
         on = datetime.combine(day, datetime.min.time(), UTC)
         rows: list[CallUsage] = []
-        for number_id, tenant_id, number, integration_id in numbers:
+        for number_id, tenant_id, number, integration_id, provider in numbers:
             paid_by = "clinic" if integration_id is not None else "platform"
+            if provider == "telnyx":
+                # The inventory API has no recurring cost for an already owned number.
+                rows.append(
+                    usage_row(
+                        tenant_id,
+                        None,
+                        "number",
+                        "telnyx:number",
+                        1.0,
+                        paid_by=paid_by,
+                        source="estimate",
+                        ref=f"{number_id}:{day.isoformat()}",
+                        on=on,
+                    )
+                )
+                continue
             country, kind = number_country(number), number_type(number)
             key = f"twilio:number:{country or 'other'}:{kind}"
             try:

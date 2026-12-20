@@ -105,6 +105,11 @@ class FakeVerifier:
         owned = self.numbers.get(account_sid, [])
         return [item for item in owned if number is None or item.number == number]
 
+    async def telnyx_numbers(
+        self, account_id: str, secrets: Mapping[str, str], number: str | None = None
+    ) -> list[ProviderNumber]:
+        return await self.twilio_numbers(account_id, secrets, number)
+
 
 def account_sid() -> str:
     return "AC" + uuid4().hex
@@ -676,6 +681,7 @@ async def test_two_twilio_accounts_route_to_two_tenants_over_http(
             "language_router",
             "sarvam_router",
             "twilio",
+            "telnyx",
             "deepgram",
             "azure_speech",
             "elevenlabs",

@@ -305,6 +305,11 @@ async def provision_runtime_role(settings: Settings) -> None:
                 "call_usage "
                 f"TO {quoted_role}"
             )
+            # Signed callbacks reconcile estimates in the current tenant only.
+            await connection.exec_driver_sql(
+                "GRANT UPDATE (units, cost, currency, source, check_after) "
+                f"ON call_usage TO {quoted_role}"
+            )
             # Activity log: append-only (triggers refuse changes). The API login adds rows
             # and reads them back only for the Security page, which checks the platform
             # administrator first (app/platform/activity.py).

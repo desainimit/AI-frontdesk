@@ -5,6 +5,7 @@ the credential is accepted now; it does not place a call, synthesize audio or sp
 Provider response bodies and exception text are never returned or logged.
 """
 
+import asyncio
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from app.ai.llm.models import DEFAULTS, JOB_FIELDS, JOBS, Job
 from app.integrations.catalog import Purpose
 
 OPENROUTER = "https://openrouter.ai/api/v1"
+TELNYX_API = "https://api.telnyx.com/v2"
 # What each job needs of a model's endpoints.
 _NEEDS: dict[Job, str] = {
     "text": "tools",
@@ -58,6 +60,24 @@ class ProviderVerifier(Protocol):
         self, account_sid: str, secrets: Mapping[str, str], number: str | None = None
     ) -> list[ProviderNumber]: ...
 
+    async def telnyx_numbers(
+        self, account_id: str, secrets: Mapping[str, str], number: str | None = None
+    ) -> list[ProviderNumber]: ...
+
+
+async def provider_numbers(
+    verifier: ProviderVerifier,
+    provider: str,
+    account: str,
+    secrets: Mapping[str, str],
+    number: str | None = None,
+) -> list[ProviderNumber]:
+    if provider == "twilio":
+        return await verifier.twilio_numbers(account, secrets, number)
+    if provider == "telnyx":
+        return await verifier.telnyx_numbers(account, secrets, number)
+    raise ProviderUnavailableError
+
 
 VERIFIED = Verification("verified", "ok")
 _REJECTED = {401, 403}
@@ -71,6 +91,44 @@ def _classify(status: int, *, missing: str | None = None) -> Verification:
     if status == 404 and missing is not None:
         return Verification("invalid", missing)
     return Verification("unavailable", "provider_unavailable")
+
+
+async def telnyx_routes(
+    client: httpx.AsyncClient, application: str, profile: str, base: str | None = None
+) -> Verification:
+    """TeXML and messaging callbacks belong to shared resources, not the number."""
+    for path, identifier, flag, callbacks in (
+        (
+            "texml_applications",
+            application,
+            "active",
+            {"voice_url": "incoming", "status_callback": "status"},
+        ),
+        ("messaging_profiles", profile, "enabled", {"webhook_url": "sms"}),
+    ):
+        response = await client.get(f"{TELNYX_API}/{path}/{quote(identifier, safe='')}")
+        result = _classify(response.status_code, missing="account_not_found")
+        if result != VERIFIED:
+            return result
+        data = _data(response.json())
+        if not isinstance(data, dict):
+            return Verification("unavailable", "provider_unavailable")
+        fields = cast(dict[str, Any], data)
+        if fields.get("id") != identifier or fields.get(flag) is not True:
+            return Verification("invalid", "account_not_active")
+        if base and (
+            any(fields.get(k) != f"{base}/webhooks/v1/telnyx/{v}" for k, v in callbacks.items())
+            or (
+                path == "texml_applications"
+                and any(
+                    str(fields.get(k)).lower() != "post"
+                    for k in ("voice_method", "status_callback_method")
+                )
+            )
+            or (path == "messaging_profiles" and str(fields.get("webhook_api_version")) != "2")
+        ):
+            return Verification("invalid", "webhooks_not_configured")
+    return VERIFIED
 
 
 class HttpProviderVerifier:
@@ -123,6 +181,19 @@ class HttpProviderVerifier:
             async with self._client() as client:
                 if provider == "twilio":
                     return await self._twilio(client, account_identifier or "", secrets)
+                if provider == "telnyx" and account_identifier:
+                    client.headers["Authorization"] = f"Bearer {secrets['api_key']}"
+                    # The account-scoped TeXML endpoint rejects another account's UUID.
+                    account = quote(account_identifier, safe="")
+                    response = await client.get(
+                        f"{TELNYX_API}/texml/Accounts/{account}/Calls", params={"PageSize": 1}
+                    )
+                    accepted = _classify(response.status_code, missing="account_not_found")
+                    if accepted != VERIFIED:
+                        return accepted
+                    return await telnyx_routes(
+                        client, config["texml_application_id"], config["messaging_profile_id"]
+                    )
                 if provider == "deepgram":
                     response = await client.get(
                         "https://api.deepgram.com/v1/projects",
@@ -246,6 +317,51 @@ class HttpProviderVerifier:
                 item.get("account_sid") == account_sid
                 and re.fullmatch(r"PN[0-9a-fA-F]{32}", sid)
                 and re.fullmatch(r"\+[1-9][0-9]{7,14}", value)
+            ):
+                numbers.append(ProviderNumber(sid, value))
+        return numbers
+
+    async def telnyx_numbers(
+        self, account_id: str, secrets: Mapping[str, str], number: str | None = None
+    ) -> list[ProviderNumber]:
+        """Telnyx scopes inventory to the bearer key. Only active lines may be bound."""
+        params = {"filter[status]": "active", "page[size]": "100"}
+        if number:
+            # Inventory filters reject the '+' that appears in E.164 responses.
+            params["filter[phone_number]"] = number.removeprefix("+")
+        data: list[Any] = []
+        try:
+            async with asyncio.timeout(15), self._client() as client:
+                for page in range(1, 21):
+                    params["page[number]"] = str(page)
+                    response = await client.get(
+                        f"{TELNYX_API}/phone_numbers",
+                        params=params,
+                        headers={"Authorization": f"Bearer {secrets['api_key']}"},
+                    )
+                    if response.status_code != 200:
+                        raise ProviderUnavailableError
+                    body: dict[str, Any] = response.json()
+                    if not isinstance(body["data"], list):
+                        raise ProviderUnavailableError
+                    data.extend(cast(list[Any], body["data"]))
+                    if page >= int(body.get("meta", {}).get("total_pages", 1)):
+                        break
+                else:
+                    raise ProviderUnavailableError
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError, TimeoutError):
+            raise ProviderUnavailableError from None
+        numbers: list[ProviderNumber] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            fields = cast(dict[str, Any], item)
+            sid, value = str(fields.get("id", "")), str(fields.get("phone_number", ""))
+            if (
+                fields.get("status") == "active"
+                and re.fullmatch(r"[0-9]{1,20}", sid)
+                and re.fullmatch(r"\+[1-9][0-9]{7,14}", value)
+                and (number is None or value == number)
             ):
                 numbers.append(ProviderNumber(sid, value))
         return numbers

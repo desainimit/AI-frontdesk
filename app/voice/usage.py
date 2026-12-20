@@ -206,6 +206,7 @@ class PhoneUse:
     stream_sid: str | None
     stream_seconds: float
     paid_by: PaidBy
+    provider: str = "twilio"
 
 
 def usage_row(
@@ -282,7 +283,7 @@ def usage_rows(
                     tenant_id,
                     call_id,
                     "phone",
-                    line_key(phone.number),
+                    line_key(phone.number) if phone.provider == "twilio" else "telnyx:line",
                     float(line),
                     paid_by=phone.paid_by,
                     source="estimate",
@@ -297,7 +298,7 @@ def usage_rows(
                     tenant_id,
                     call_id,
                     "phone",
-                    "twilio:stream",
+                    f"{phone.provider}:stream",
                     float(stream),
                     paid_by=phone.paid_by,
                     ref=phone.stream_sid,
@@ -325,8 +326,21 @@ async def save_usage(database: AsyncSession, rows: Sequence[CallUsage]) -> None:
             statement.on_conflict_do_update(
                 index_elements=["tenant_id", "kind", "ref"],
                 index_where=text("ref IS NOT NULL"),
-                set_={"units": excluded.units, "cost": excluded.cost},
-                where=(CallUsage.source == "estimate") & (CallUsage.units < excluded.units),
+                set_={
+                    "units": excluded.units,
+                    "cost": excluded.cost,
+                    **(
+                        {
+                            "currency": excluded.currency,
+                            "source": excluded.source,
+                            "check_after": None,
+                        }
+                        if row.source == "provider"
+                        else {}
+                    ),
+                },
+                where=(CallUsage.source == "estimate")
+                & ((CallUsage.units < excluded.units) | (excluded.source == "provider")),
             )
         )
 
@@ -351,7 +365,11 @@ async def record_call_usage(
             call = (
                 await database.execute(
                     select(
-                        PhoneNumber.number, Call.started_at, Call.ended_at, Call.provider_call_id
+                        PhoneNumber.number,
+                        Call.started_at,
+                        Call.ended_at,
+                        Call.provider_call_id,
+                        Call.telephony_provider,
                     )
                     .join(PhoneNumber, PhoneNumber.id == Call.phone_number_id)
                     .where(Call.tenant_id == tenant_id, Call.id == call_id)
@@ -367,6 +385,7 @@ async def record_call_usage(
                     stream_sid,
                     meter.stream_seconds(),
                     phone_paid_by,
+                    call.telephony_provider,
                 )
             await save_usage(database, usage_rows(tenant_id, call_id, meter, phone))
     except Exception:
@@ -380,9 +399,9 @@ async def record_line(
     call_sid: str,
     seconds: float,
     paid_by: PaidBy,
+    provider: str = "twilio",
 ) -> None:
-    """Twilio's own length of a finished call, from its status report. It also counts a
-    call that ended before its audio reached this service, which Twilio still bills."""
+    """Count the reported duration, including calls that ended before streaming."""
     minutes = started_minutes(seconds)
     if minutes == 0:
         return
@@ -401,7 +420,7 @@ async def record_line(
                         tenant_id,
                         call_id,
                         "phone",
-                        line_key(number),
+                        line_key(number) if provider == "twilio" else "telnyx:line",
                         float(minutes),
                         paid_by=paid_by,
                         source="estimate",
@@ -421,9 +440,25 @@ def text_row(
     segments: int,
     sid: str | None,
     paid_by: str,
+    *,
+    provider: str = "twilio",
+    priced: tuple[float, str] | None = None,
 ) -> CallUsage:
-    """One text at the list price until Twilio's own is read. `number` is the recipient
+    """One text, priced when the carrier reports the charge. `number` is the recipient
     of a text sent, and the clinic's number for one received."""
+    if provider == "telnyx":
+        return usage_row(
+            tenant_id,
+            None,
+            "text",
+            f"telnyx:sms:{direction}",
+            float(segments),
+            paid_by=paid_by,
+            source="provider" if priced else "estimate",
+            ref=sid,
+            priced=priced,
+            check_after=datetime.now(UTC) + FIRST_CHECK_AFTER if sid and not priced else None,
+        )
     cost = text_cost(number, segments)
     return usage_row(
         tenant_id,

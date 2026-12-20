@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -31,6 +31,7 @@ class CallView(BaseModel):
     phone_number_id: UUID
     provider_call_id: str
     stream_sid: str | None
+    telephony_provider: str = "twilio"
     status: str
     created_at: datetime
     started_at: datetime | None
@@ -72,6 +73,8 @@ class CallBinding:
 
     integration_id: UUID | None
     credential_version_id: UUID | None
+    provider: str = "twilio"
+    provider_call_id: str | None = field(default=None, compare=False)
 
 
 # A transfer rings for 20 seconds; a call that ended longer ago than this cannot come back.
@@ -115,18 +118,26 @@ class CallService:
         self.sessions = sessions
 
     async def tenant_for_number(self, number: str) -> UUID | None:
-        """Candidate tenant for an unauthenticated webhook. Untrusted until its signature
-        verifies against that tenant's own connection; reveals only the routing owner."""
+        binding = await self.number_binding(number, "twilio")
+        return binding[0] if binding else None
+
+    async def number_binding(self, number: str, provider: str) -> tuple[UUID, UUID | None] | None:
+        """Untrusted routing hint until the provider signature has been checked."""
         async with self.sessions.begin() as session:
             await verify_runtime_role(session)
             await session.execute(
                 text("SELECT set_config('app.inbound_number', :n, true)"), {"n": number}
             )
-            return await session.scalar(
-                select(PhoneNumber.tenant_id).where(
-                    PhoneNumber.number == number, PhoneNumber.is_active.is_(True)
+            row = (
+                await session.execute(
+                    select(PhoneNumber.tenant_id, PhoneNumber.integration_id).where(
+                        PhoneNumber.number == number,
+                        PhoneNumber.telephony_provider == provider,
+                        PhoneNumber.is_active.is_(True),
+                    )
                 )
-            )
+            ).first()
+            return (row[0], row[1]) if row else None
 
     async def binding(self, tenant_id: UUID, call_id: UUID) -> CallBinding | None:
         async with self.sessions.begin() as session:
@@ -134,12 +145,15 @@ class CallService:
             await set_tenant_scope(session, tenant_id)
             row = (
                 await session.execute(
-                    select(Call.integration_id, Call.credential_version_id).where(
-                        Call.tenant_id == tenant_id, Call.id == call_id
-                    )
+                    select(
+                        Call.integration_id,
+                        Call.credential_version_id,
+                        Call.telephony_provider,
+                        Call.provider_call_id,
+                    ).where(Call.tenant_id == tenant_id, Call.id == call_id)
                 )
             ).first()
-            return CallBinding(row[0], row[1]) if row else None
+            return CallBinding(row[0], row[1], row[2], row[3]) if row else None
 
     async def receive(
         self,
@@ -164,7 +178,10 @@ class CallService:
             if phone is None:
                 raise NotFoundError()
             # A number proven against one connection is served by that connection only.
-            if phone.integration_id != pinned.integration_id:
+            if (
+                phone.integration_id != pinned.integration_id
+                or phone.telephony_provider != pinned.provider
+            ):
                 raise AuthorizationError()
             await set_tenant_scope(session, phone.tenant_id)
             await self._active(session, phone.tenant_id, live=True)
@@ -183,6 +200,7 @@ class CallService:
                     # The line's location, so the call is the location's from the start.
                     location_id=await _line_location(session, phone),
                     provider_call_id=sid,
+                    telephony_provider=pinned.provider,
                     integration_id=pinned.integration_id,
                     credential_version_id=pinned.credential_version_id,
                     caller_number=caller,
@@ -194,6 +212,7 @@ class CallService:
                 )
             elif (
                 call.phone_number_id != phone.id
+                or call.telephony_provider != pinned.provider
                 or call.integration_id != pinned.integration_id
                 or call.status != "received"
                 or datetime.now(UTC) - call.created_at > STREAM_WAIT
@@ -307,6 +326,7 @@ class CallService:
         post_call_input: PostCallInput | None = None,
         start_timings: dict[str, int] | None = None,
         from_stream: bool = False,
+        expected_stream_id: str | None = None,
     ) -> None:
         """End the call. The first ending stands, except that the call's own stream handler
         (`from_stream`) replaces the phone service's stream notice: that notice often
@@ -318,6 +338,9 @@ class CallService:
             await verify_runtime_role(session)
             await set_tenant_scope(session, context.tenant_id)
             call = await self._locked(session, context)
+            # A delayed stop for an earlier stream must not end a resumed call.
+            if expected_stream_id and call.stream_sid and expected_stream_id != call.stream_sid:
+                return
             # Callback and socket cleanup may race; preserve the first terminal outcome.
             call.received_frames = max(call.received_frames, received)
             call.sent_frames = max(call.sent_frames, sent)
@@ -356,6 +379,7 @@ class CallService:
         status: str,
         request_id: UUID,
         integration_id: UUID | None = None,
+        provider: str = "twilio",
     ) -> None:
         async with self.sessions.begin() as session:
             await verify_runtime_role(session)
@@ -378,7 +402,12 @@ class CallService:
             await set_tenant_scope(session, phone.tenant_id)
             call = await session.scalar(select(Call).where(Call.provider_call_id == sid))
             # The authenticated account must be the one the call was accepted on.
-            if call is None or call.integration_id != integration_id:
+            if (
+                call is None
+                or call.integration_id != integration_id
+                or call.telephony_provider != provider
+                or call.phone_number_id != phone.id
+            ):
                 raise NotFoundError()
             context = CallContext(call.tenant_id, call.id, sid, request_id)
         await self.finish(

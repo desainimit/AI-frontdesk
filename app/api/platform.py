@@ -45,6 +45,7 @@ from app.platform.phones import (
     AvailableNumber,
     BuyNumber,
     FindNumbers,
+    PhoneProvider,
     PlatformNumber,
     PlatformPhoneService,
 )
@@ -310,10 +311,13 @@ def _phones(request: Request, database: DatabaseDependency) -> PlatformPhoneServ
 
 @router.get("/phone-numbers")
 async def platform_numbers(
-    request: Request, context: PlatformIdentity, database: DatabaseDependency
+    request: Request,
+    context: PlatformIdentity,
+    database: DatabaseDependency,
+    provider: PhoneProvider = "twilio",
 ) -> list[PlatformNumber]:
     """Numbers on the platform's phone account and the clinic each one serves."""
-    return await _phones(request, database).numbers(context)
+    return await _phones(request, database).numbers(context, provider)
 
 
 @router.post("/phone-numbers", status_code=201)
@@ -331,10 +335,11 @@ async def available_numbers(
     database: DatabaseDependency,
     country: str = "IN",
     contains: str = "",
+    provider: PhoneProvider = "twilio",
 ) -> list[AvailableNumber]:
     """Numbers the platform's phone account can buy, with their monthly price."""
     try:
-        query = FindNumbers(country=country.upper(), contains=contains)
+        query = FindNumbers(country=country.upper(), contains=contains, provider=provider)
     except ValueError:
         raise HTTPException(422, "Use a two-letter country code and digits only") from None
     return await _phones(request, database).available(context, query)
@@ -396,7 +401,11 @@ async def platform_checklist(
         *(
             ChecklistItem(
                 key=purpose.value,
-                done=connections[purpose].status == "verified",
+                done=connections[purpose].status == "verified"
+                or (
+                    purpose == Purpose.TELEPHONY
+                    and connections[Purpose.TELEPHONY_TELNYX].status == "verified"
+                ),
                 needed_for="calls",
             )
             for purpose in calls

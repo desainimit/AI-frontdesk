@@ -1,16 +1,14 @@
-"""Redirect a verified active Twilio call to the tenant's staff destination."""
+"""Redirect a verified active phone call to the tenant's staff destination."""
 
 import re
-from typing import TYPE_CHECKING
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 import httpx
 
 from app.calls.service import CallContext
 from app.core.settings import Settings
-
-if TYPE_CHECKING:
-    from app.voice.twilio import TwilioCredentials
+from app.voice.telephony import CallProvider
+from app.voice.twilio import TwilioCredentials
 
 
 class TransferError(RuntimeError):
@@ -53,7 +51,7 @@ async def transfer_call(
     number: str,
     *,
     client: httpx.AsyncClient | None = None,
-    credentials: "TwilioCredentials | None" = None,
+    credentials: CallProvider | None = None,
     whisper_url: str | None = None,
     action_url: str | None = None,
 ) -> None:
@@ -73,7 +71,7 @@ async def hang_up(
     context: CallContext,
     *,
     client: httpx.AsyncClient | None = None,
-    credentials: "TwilioCredentials | None" = None,
+    credentials: CallProvider | None = None,
 ) -> None:
     """End the call from this side, after the receptionist has said goodbye."""
     await _update_call(
@@ -87,27 +85,13 @@ async def _update_call(
     twiml: str,
     *,
     client: httpx.AsyncClient | None,
-    credentials: "TwilioCredentials | None",
+    credentials: CallProvider | None,
 ) -> None:
-    from app.voice.twilio import TwilioCredentials
-
     account = credentials or TwilioCredentials.from_settings(settings)
-    if not re.fullmatch(r"CA[0-9a-fA-F]{32}", context.provider_call_id) or not re.fullmatch(
-        r"AC[0-9a-fA-F]{32}", account.account_sid
-    ):
-        raise ValueError("Invalid provider call identifier")
-    url = (
-        "https://api.twilio.com/2010-04-01/Accounts/"
-        f"{account.account_sid}/Calls/{context.provider_call_id}.json"
-    )
     own_client = client is None
     http = client or httpx.AsyncClient(timeout=5, follow_redirects=False)
     try:
-        response = await http.post(
-            url,
-            auth=httpx.BasicAuth(*account.rest_auth),
-            data={"Twiml": twiml},
-        )
+        response = await account.update(http, context.provider_call_id, twiml)
         if response.status_code not in {200, 201}:
             raise TransferError("Provider rejected call transfer")
     except httpx.HTTPError:

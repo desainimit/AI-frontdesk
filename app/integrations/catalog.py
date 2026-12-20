@@ -4,8 +4,9 @@ Tenants choose from this allowlist only. There are deliberately no tenant-suppli
 URLs, hosts or headers: every outbound provider address is derived from typed fields.
 """
 
+import base64
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal, Self, cast
 
@@ -16,6 +17,7 @@ from app.ai.llm.models import DEFAULTS, JOB_FIELDS, JOBS, ModelChoiceError, mode
 
 class Purpose(StrEnum):
     TELEPHONY = "telephony"
+    TELEPHONY_TELNYX = "telephony_telnyx"
     STT = "stt"
     TTS = "tts"
     LLM = "llm"
@@ -27,6 +29,7 @@ class Purpose(StrEnum):
 
 class ConnectionSlot(StrEnum):
     PRIMARY = "primary"
+    TELNYX = "telnyx"
 
 
 # The region becomes part of a provider hostname, so it is a closed list.
@@ -255,6 +258,24 @@ class ApiKeySecrets(_Secrets):
         return self
 
 
+UUID_PATTERN = r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+
+
+class TelnyxConfig(_Config):
+    texml_application_id: str = Field(pattern=r"^[0-9]{1,20}$")
+    messaging_profile_id: str = Field(pattern=UUID_PATTERN)
+
+
+class TelnyxSecrets(ApiKeySecrets):
+    public_key: SecretStr = Field(min_length=44, max_length=44)
+
+    @model_validator(mode="after")
+    def signing_key(self) -> Self:
+        if len(base64.b64decode(self.public_key.get_secret_value(), validate=True)) != 32:
+            raise ValueError("Invalid Telnyx verification key")
+        return self
+
+
 class AzureSecrets(_Secrets):
     speech_key: SecretStr = Field(min_length=16, max_length=128)
 
@@ -333,6 +354,17 @@ class ProviderSpec:
     locked_fields: frozenset[str] = frozenset()
     suffix_field: str = "api_key"
 
+
+TELNYX = ProviderSpec(
+    "telnyx",
+    Purpose.TELEPHONY,
+    "Telnyx",
+    TelnyxConfig,
+    TelnyxSecrets,
+    slots=(ConnectionSlot.TELNYX,),
+    account_pattern=UUID_PATTERN,
+    locked_fields=frozenset({"texml_application_id", "messaging_profile_id"}),
+)
 
 _SPECS = (
     ProviderSpec(
@@ -418,6 +450,7 @@ PLATFORM_CATALOG: dict[tuple[Purpose, str], ProviderSpec] = {
     **{
         (spec.purpose, spec.provider): spec for spec in _SPECS if spec.purpose != Purpose.EMBEDDINGS
     },
+    (Purpose.TELEPHONY_TELNYX, TELNYX.provider): replace(TELNYX, purpose=Purpose.TELEPHONY_TELNYX),
     (SMTP.purpose, SMTP.provider): SMTP,
     # The apps registered with Google and Microsoft, through which providers connect
     # their own calendars. The account identifier is the app's client ID.
@@ -441,7 +474,7 @@ PLATFORM_CATALOG: dict[tuple[Purpose, str], ProviderSpec] = {
     ),
 }
 CATALOG: dict[tuple[Purpose, str], ProviderSpec] = {
-    (spec.purpose, spec.provider): spec for spec in _SPECS
+    (spec.purpose, spec.provider): spec for spec in (*_SPECS, TELNYX)
 }
 
 
@@ -528,7 +561,7 @@ def _model_choices(schema: dict[str, Any], provider: str) -> None:
 
 def catalog_entries(*, platform: bool = False) -> list[ProviderCatalogEntry]:
     entries: list[ProviderCatalogEntry] = []
-    for spec in PLATFORM_CATALOG.values() if platform else _SPECS:
+    for spec in PLATFORM_CATALOG.values() if platform else CATALOG.values():
         schema = spec.config.model_json_schema()
         if spec.purpose == Purpose.LLM:
             _model_choices(schema, spec.provider)

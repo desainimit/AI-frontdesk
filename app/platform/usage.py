@@ -216,9 +216,9 @@ async def _gather(
             costs.voice_characters += int(units)
         elif kind == "phone":
             # Each call has a line and a stream; the line's minutes are the call's.
-            if service == "twilio:transfer":
+            if service in {"twilio:transfer", "telnyx:transfer"}:
                 costs.transfer_minutes += int(units)
-            elif service != "twilio:stream":
+            elif service not in {"twilio:stream", "telnyx:stream"}:
                 costs.call_minutes += int(units)
         elif kind == "text":
             costs.text_segments += int(units)

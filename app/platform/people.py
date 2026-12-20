@@ -190,7 +190,9 @@ async def _views(db: AsyncSession, accounts: list[Account]) -> list[PlatformAcco
                 .where(AccountSession.account_id.in_(ids))
                 .group_by(AccountSession.account_id)
             )
-        ).tuples()
+        )
+        .tuples()
+        .all()
     )
     live = dict(
         (
@@ -203,7 +205,9 @@ async def _views(db: AsyncSession, accounts: list[Account]) -> list[PlatformAcco
                 )
                 .group_by(AccountSession.account_id)
             )
-        ).tuples()
+        )
+        .tuples()
+        .all()
     )
     return [
         PlatformAccount(

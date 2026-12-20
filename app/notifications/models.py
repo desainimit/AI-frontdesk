@@ -34,6 +34,9 @@ class OutboundMessage(TenantRecord):
             name="fk_outbound_messages_appointment",
         ),
         CheckConstraint("channel IN ('sms', 'email')", name="channel_allowed"),
+        CheckConstraint(
+            "telephony_provider IN ('twilio', 'telnyx')", name="telephony_provider_allowed"
+        ),
         CheckConstraint("via IN ('sms', 'whatsapp')", name="via_allowed"),
         CheckConstraint(
             "status IN ('queued', 'sending', 'sent', 'failed', 'cancelled')", name="status_allowed"
@@ -46,6 +49,11 @@ class OutboundMessage(TenantRecord):
     recipient: Mapped[str] = mapped_column(String(254))
     # The clinic's number an SMS is sent from; empty for email.
     sender: Mapped[str | None] = mapped_column(String(16))
+    # A reminder may be sent days after the clinic changed its main number.
+    telephony_provider: Mapped[str] = mapped_column(
+        String(10), default="twilio", server_default="twilio"
+    )
+    integration_id: Mapped[UUID | None]
     subject: Mapped[str | None] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(10), default="queued", server_default="queued")
