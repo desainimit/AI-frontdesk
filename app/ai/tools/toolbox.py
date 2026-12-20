@@ -189,16 +189,9 @@ def build_tools(
         safety = state.safety_state
         wanted = payload if isinstance(payload, TransferInput) else TransferInput()
         if session.channel == "voice":
-            # On a call the caller is asked first. Called again in a later turn, after
-            # the offer, it means they agreed.
+            # Consent comes from the caller, never from a second model tool call.
             targets = handover.targets_now(session.configuration, state)
             target = handover.choose(targets, wanted.target)
-            if handover.pending(state) and state.utterance_count > safety.offered_turn:
-                if target is not None:
-                    safety.transfer_target = target.name
-                handover.agree(state, can_transfer=target is not None)
-                safety.source = "assistant"
-                return Outcome(status="handing_over")
             handover.offer(state, target, wanted.reason or state.last_caller_utterance)
             if target is None:
                 return Outcome(
@@ -234,8 +227,7 @@ def build_tools(
     tools = [
         Tool(
             "list_services",
-            "The appointment types this clinic offers, with their length in minutes. Pass an "
-            "id as service_id when checking availability or booking.",
+            "Configured services, IDs and durations.",
             NoInput,
             services,
         ),
@@ -244,17 +236,13 @@ def build_tools(
         ),
         Tool(
             "list_providers",
-            "The clinic's doctors, their specialty and location.",
+            "Staff, specialties and locations.",
             NoInput,
             providers,
         ),
         Tool(
             "get_knowledge",
-            "Search the clinic's published documents (services, prices, policies, "
-            "directions, how to prepare). Write the question in English, whole and with its "
-            'key words ("What does a consultation with Dr. Shah cost?"), even when the '
-            "person speaks another language. Never for live availability, appointments or "
-            "patient details.",
+            "Search approved documents in English. Never for records or live slots.",
             KnowledgeQuery,
             knowledge,
         ),
@@ -266,99 +254,79 @@ def build_tools(
         ),
         Tool(
             "confirm_identity",
-            "On a call, when a tool answers confirm_identity: check the name on the "
-            "appointment, and its number (A-3) when they are calling from another phone. "
-            "Pass what they said; never guess either.",
+            "Only when requested by a tool. Use the supplied name and appointment number.",
             ConfirmInput,
             flow.confirm,
         ),
         Tool(
             "register_patient",
-            "Add the person as a new patient under the number they are using, so the clinic "
-            "knows them next time. Once they have told you their own name, when "
-            "person_is_known is false. Never the name of someone they book for: that is "
-            "book_appointment's patient_name.",
+            "Register an unknown caller under their own name and current number.",
             RegisterInput,
             flow.register,
         ),
         Tool(
             "check_availability",
-            "Free times in a range of at most 31 days (timestamps with a UTC offset): for "
-            "one doctor, or without provider_id which doctors are free and their nearest "
-            "times. For a new booking, ask the visit type first.",
+            "Live slots over up to 31 days. Omit provider for alternatives.",
             AvailabilityInput,
             flow.slots,
         ),
         Tool(
             "list_my_appointments",
-            "The person's own appointments and those they booked for family (marked with "
-            "for: whose it is): upcoming ones (to tell them, or to pick one to move or cancel) "
-            "or past visits (when they ask about an earlier visit).",
+            "Authorized upcoming or past visits, including bookings for others.",
             AppointmentsInput,
             flow.list_appointments,
         ),
         Tool(
             "book_appointment",
-            "Propose a booking at a time check_availability returned, with patient_name when "
-            "it is for someone else, and still_to_book when they asked for several people. "
-            "The server asks the person to confirm.",
+            "Propose one selected available slot for server confirmation.",
             BookInput,
             propose("book_appointment"),
         ),
         Tool(
             "cancel_appointment",
-            "Propose cancelling one of the person's appointments. The server asks to confirm.",
+            "Propose cancellation of an identified visit.",
             CancelInput,
             propose("cancel_appointment"),
         ),
         Tool(
             "reschedule_appointment",
-            "Propose a new time for one of the person's appointments. The server asks to confirm.",
+            "Propose a verified new slot for an identified visit.",
             RescheduleInput,
             propose("reschedule_appointment"),
         ),
         Tool(
             "join_waitlist",
-            "When no time suits them: put them on the waiting list for a doctor (or any) "
-            "between two dates; a time that frees up is texted to them.",
+            "Join a waiting list for openings in the requested interval.",
             WaitlistInput,
             flow.join_waitlist,
         ),
         Tool(
             "wait_status",
-            "Their visit today and how the doctor is running: how many patients are to be "
-            "seen before them and how many minutes late. For 'how long is the wait?', 'is "
-            "the doctor running late?', 'how many people are before me?'.",
+            "Queue position and estimated delay today.",
             NoInput,
             flow.wait_status,
         ),
         Tool(
             "change_patient_name",
-            "Put the right name on an appointment: a family member's name given after booking, "
-            "or a name that was misheard. Never book again or move it for a name.",
+            "Correct a name on a booking without moving it.",
             RenameInput,
             flow.rename,
         ),
         Tool(
             "create_ticket",
-            "Leave a message for the clinic's team, who will get back to the person. Tell the "
-            "person you have done so.",
+            "Leave a staff message. Report success only after message_taken.",
             TicketInput,
             ticket,
         ),
         Tool(
             "transfer_to_staff",
-            "Offer to put the person through to the clinic team, or to one of the people "
-            "listed as reachable, by name. Use it when they ask for a person, or when you "
-            "have tried and cannot help with what they need. The server asks them first; "
-            "call it again only once they have agreed.",
+            "Request staff help or a named target. Server checks consent.",
             TransferInput,
             transfer,
         ),
         Tool(
             "end_call",
-            "End the call once the person has said goodbye and has nothing more to ask. "
-            "Then say a short, warm goodbye. Never while a question to them is still open.",
+            "End after goodbye with no open request.",
             NoInput,
             end_call,
         ),

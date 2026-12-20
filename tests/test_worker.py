@@ -60,3 +60,33 @@ async def test_once_runs_a_single_step() -> None:
 
     await drain(Queue("jobs", step, 60), asyncio.Event(), once=True)
     assert calls == 1
+
+
+@pytest.mark.parametrize("dependency", ["postgresql", "redis"])
+async def test_startup_names_failed_service_without_logging_credentials(
+    dependency: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import AsyncExitStack
+    from unittest.mock import AsyncMock
+
+    from pydantic import SecretStr
+
+    from app.core.settings import Settings
+    from app.worker import build_queues
+
+    settings = Settings(
+        database_url=SecretStr("postgresql+asyncpg://localhost/test"),
+        worker_database_url=SecretStr("postgresql+asyncpg://localhost/test"),
+        redis_url=SecretStr("redis://localhost/1"),
+    )
+    failure = OSError("private credential")
+    monkeypatch.setattr(
+        "app.worker.OutboxStore.check",
+        AsyncMock(side_effect=failure if dependency == "postgresql" else None),
+    )
+    monkeypatch.setattr("app.worker.RedisClient.ping", AsyncMock(side_effect=failure))
+    async with AsyncExitStack() as stack:
+        with pytest.raises(OSError):
+            await build_queues(settings, stack)
+    assert any(getattr(item, "dependency", None) == dependency for item in caplog.records)
+    assert "private credential" not in caplog.text

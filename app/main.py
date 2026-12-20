@@ -20,6 +20,7 @@ from app.api.integrations import router as integrations_router
 from app.api.knowledge import router as knowledge_router
 from app.api.middleware import RequestTelemetryMiddleware
 from app.api.numbers import router as numbers_router
+from app.api.packages import router as packages_router
 from app.api.platform import router as platform_router
 from app.api.postcall import router as postcall_router
 from app.api.settings import router as settings_router
@@ -134,6 +135,7 @@ def create_app(
     app.include_router(health_router)
     app.include_router(tenancy_router)
     app.include_router(domain_router)
+    app.include_router(packages_router)
     app.include_router(knowledge_router)
     app.include_router(platform_router)
     app.include_router(auth_router)

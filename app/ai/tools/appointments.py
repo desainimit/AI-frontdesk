@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -232,6 +233,7 @@ class RescheduleInput(CancelInput):
 
 
 class WaitlistInput(ToolInput):
+    service_id: UUID | None = None
     provider_id: UUID | None = Field(default=None, description="Leave out for any doctor.")
     from_date: date = Field(description="The first day they could come.")
     to_date: date = Field(description="The last day they could come.")
@@ -303,6 +305,7 @@ class Direct:
 
     response: str
     tool: str
+    needs_staff: bool = False
 
 
 def _doctors(session: Session) -> list[dict[str, Any]]:
@@ -331,6 +334,70 @@ def _note_named_doctor(doctors: list[dict[str, Any]], state: ConversationState) 
                     state.doctor_reminded = False
                 state.chosen_doctor = str(doctor.get("id"))
                 state.doctor_settled = True
+
+
+_HOURS = (
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+)
+_CLOCK = re.compile(
+    r"\b(?P<hour>2[0-3]|[01]?\d|" + "|".join(_HOURS) + r")"
+    r"(?::(?P<minute>[0-5]\d))?\s*(?P<period>[ap]\.?m\.?)?(?!\w)",
+    re.I,
+)
+
+
+def _clock_matches(text: str, slots: list[dict[str, Any]], timezone: str) -> list[dict[str, Any]]:
+    """Resolve only a single explicit clock against offered instants, never an inferred date."""
+    clocks = [m for m in _CLOCK.finditer(text.casefold()) if m["minute"] or m["period"]]
+    if len(clocks) != 1:
+        return []
+    clock = clocks[0]
+    hour = int(clock["hour"]) if clock["hour"].isdigit() else _HOURS.index(clock["hour"]) + 1
+    if clock["period"]:
+        if not 1 <= hour <= 12:
+            return []
+        hour = hour % 12 + (12 if clock["period"].startswith("p") else 0)
+    exact = bool(clock["period"]) or hour == 0 or hour > 12
+    matches: list[dict[str, Any]] = []
+    for slot in slots:
+        try:
+            local = datetime.fromisoformat(str(slot.get("starts_at"))).astimezone(
+                ZoneInfo(timezone)
+            )
+        except ValueError:
+            continue
+        if local.minute == int(clock["minute"] or 0) and (
+            local.hour == hour if exact else local.hour % 12 == hour % 12
+        ):
+            matches.append(slot)
+    return matches
+
+
+def _different_slot(
+    state: ConversationState, provider: UUID, starts_at: datetime
+) -> Outcome | None:
+    chosen = state.chosen_slot
+    if chosen and (
+        chosen["provider_id"] != str(provider)
+        or not _same_instant(chosen["starts_at"], starts_at.isoformat())
+    ):
+        return Outcome(
+            status="different_slot_selected",
+            items=[dict(chosen)],
+            next="keep_the_chosen_slot_or_ask_about_a_change",
+        )
+    return None
 
 
 def _same_instant(given: object, iso: str) -> bool:
@@ -376,11 +443,14 @@ class AppointmentFlow:
         patient_id = await self.access.identify(session.call, command.access_code)
         if patient_id is None:
             if identity.is_verified:
+                state.clear_patient_context()
                 state.identity_state = IdentityState()
             elif identity.status == VerificationStatus.VERIFYING:
                 identity.record_attempt(False)
             return Outcome(status="denied", next="offer_to_take_a_message")
         if state.identity_state.patient_id != patient_id or not state.identity_state.is_verified:
+            if identity.is_verified:
+                state.clear_patient_context()
             if identity.status != VerificationStatus.VERIFYING:
                 state.identity_state = IdentityState()
             state.identity_state.record_attempt(True, patient_id)
@@ -423,6 +493,8 @@ class AppointmentFlow:
         )
         confirmed.record_attempt(True, patient_id)
         confirmed.identifier_type = IdentifierType.CONFIRMED
+        if identity.is_verified and identity.patient_id != patient_id:
+            state.clear_patient_context()
         state.identity_state = confirmed
         state.caller_name = first_name(on_file) or ""
         # What is remembered about the caller is reloaded for the confirmed patient.
@@ -560,7 +632,7 @@ class AppointmentFlow:
                 "when": said(session, slot.starts_at, timezone, state.language),
                 **slot.model_dump(mode="json"),
             }
-            for slot in slots[:20]
+            for slot in slots[: 2 if session.channel == "voice" else 6]
         ]
         state.active_flow_state.offered_slots = items
         state.active_flow_state.transition(FlowStep.OFFERING_SLOTS)
@@ -893,8 +965,11 @@ class AppointmentFlow:
         ):
             return Outcome(status="no_time_chosen", next="answer_them_then_ask_which_time")
         for_whom: str | None = None
+        beneficiary: UUID | None = None
         if action == "book_appointment":
             booking = BookInput.model_validate(payload.model_dump())
+            if mismatch := _different_slot(state, booking.provider_id, booking.starts_at):
+                return mismatch
             asked = self._ask_who_it_is_for(state, booking)
             if asked is not None:
                 return asked
@@ -906,6 +981,7 @@ class AppointmentFlow:
                 found = await self.identity.booked_for(session, state, named)
                 # None: the name is the caller's own.
                 for_whom = found[1] if found is not None else None
+                beneficiary = found[0] if found else None
                 # Someone new to the clinic: their date of birth, when it asks for it.
                 if found is not None and found[0] is None:
                     needed = birth_needed(session, booking.patient_date_of_birth)
@@ -938,6 +1014,18 @@ class AppointmentFlow:
             params.pop("still_to_book", None)
             params["visit_type"] = state.visit_type
             params["reason"] = booking.reason.strip() or None
+            if (
+                for_whom
+                and not beneficiary
+                and any(
+                    rule.service_id == booking.service_id
+                    and rule.prior_service_id != booking.service_id
+                    for rule in session.configuration.scheduling.requirements
+                )
+            ):
+                return Outcome(
+                    status="service_requirement", next="ask_staff_to_verify_prerequisites"
+                )
             # Reuse domain availability validation. A fresh slot check still occurs on commit.
             slots = await self.availability.slots(
                 request,
@@ -946,9 +1034,12 @@ class AppointmentFlow:
                     starts_at=booking.starts_at, ends_at=booking.starts_at + timedelta(days=1)
                 ),
                 booking.service_id,
+                beneficiary=beneficiary,
             )
             selected = next((slot for slot in slots if slot.starts_at == booking.starts_at), None)
             if selected is None:
+                state.chosen_slot = None
+                state.active_flow_state.offered_slots.clear()
                 return Outcome(status="slot_unavailable", next="check_availability_again")
             params["patient_id"] = str(request.patient_id)
             # Added or found among their family on the yes (before_turn).
@@ -956,7 +1047,9 @@ class AppointmentFlow:
             if not for_whom:
                 params.pop("patient_date_of_birth", None)
             state.appointment_draft = AppointmentDraft(
-                provider_id=provider_id, start_time=selected.starts_at, end_time=selected.ends_at
+                provider_id=provider_id,
+                start_time=selected.starts_at,
+                end_time=selected.service_ends_at or selected.ends_at,
             )
             state.active_flow_state.flow_type = FlowType.APPOINTMENT_BOOKING
             provider, timezone = await self._provider(session, state, provider_id)
@@ -969,7 +1062,9 @@ class AppointmentFlow:
             )
         else:
             appointment_id = UUID(str(params["appointment_id"]))
-            row = await self.appointments.get(request, appointment_id)
+            row = await self.appointments.get(
+                request, appointment_id, check_change=action == "reschedule_appointment"
+            )
             if row.status != "booked" or row.starts_at <= datetime.now(UTC):
                 return Outcome(status="appointment_unavailable", next="offer_to_take_a_message")
             params["expected_version"] = row.version
@@ -985,6 +1080,8 @@ class AppointmentFlow:
                 )
             else:
                 change = RescheduleInput.model_validate(payload.model_dump())
+                if mismatch := _different_slot(state, provider_id, change.starts_at):
+                    return mismatch
                 if change.starts_at == row.starts_at:
                     # Its own time is taken by itself: "keep 5:30, only change the name"
                     # came back as "5:30 has another appointment" (call 23 Nov).
@@ -999,6 +1096,7 @@ class AppointmentFlow:
                         starts_at=change.starts_at, ends_at=change.starts_at + timedelta(days=1)
                     ),
                     row.service_id,
+                    moving=row.id,
                 )
                 if not any(slot.starts_at == change.starts_at for slot in slots):
                     return Outcome(status="slot_unavailable", next="check_availability_again")
@@ -1013,7 +1111,12 @@ class AppointmentFlow:
         # The actual provider name; nobody is asked to confirm an opaque ID.
         summary = spoken(state.language, "confirm", provider=provider, offer=offer)
         state.appointment_operation = AppointmentOperation(
-            action=action, params=params, key=str(uuid4()), summary=summary
+            action=action,
+            params=params,
+            key=str(uuid4()),
+            summary=summary,
+            provider_name=provider,
+            timezone=timezone,
         )
         state.confirmation_state.request(
             action, params, summary, state.confirmation_timeout_seconds
@@ -1028,15 +1131,17 @@ class AppointmentFlow:
         self, session: Session, state: ConversationState, payload: BaseModel
     ) -> BaseModel:
         """No time suits: they wait for one, and a cancelled one is texted to them."""
-        if session.configuration.business_type in SALON_TEMPLATES:
+        if not session.configuration.waitlist_enabled:
             return Outcome(status="not_available", next="offer_to_take_a_message")
         command = WaitlistInput.model_validate(payload.model_dump())
+        if session.configuration.business_type in SALON_TEMPLATES and not command.service_id:
+            return Outcome(status="service_required", next="ask_which_configured_service")
         if not session.writes:
             return Outcome(status="test_mode", say=spoken(state.language, "test_mode"))
         refused = self._must_be_known(session, state, managing=False)
         if refused is not None:
             return refused
-        today = datetime.now(UTC).date()
+        today = datetime.now(ZoneInfo(session.configuration.clinic.timezone)).date()
         earliest = max(command.from_date, today)
         latest = min(max(command.to_date, earliest), earliest + timedelta(days=90))
         caller = state.identity_state.patient_id
@@ -1052,7 +1157,14 @@ class AppointmentFlow:
                 return Outcome(status="cannot_join", next="offer_to_take_a_message")
             patient_id = member
         joined = await self.identity.join_waitlist(
-            session, state, patient_id, earliest, latest, command.provider_id, named
+            session,
+            state,
+            patient_id,
+            earliest,
+            latest,
+            command.provider_id,
+            named,
+            command.service_id,
         )
         if not joined:
             return Outcome(status="cannot_join", next="offer_to_take_a_message")
@@ -1222,7 +1334,35 @@ class AppointmentFlow:
         operation = state.appointment_operation
         if operation is not None and operation.action not in session.allowed_tools:
             raise AssistantAuthorizationError("Appointment action is not authorized")
-        if operation is None or operation.status == "completed":
+        if operation is None or operation.status in {"completed", "failed"}:
+            if answer is False:
+                state.chosen_slot = None
+            elif not state.reply_cut_off and not state.safety_state.transfer_offered:
+                # A bare yes to two times selects neither. Match only a unique spoken option.
+                selection = state.last_agent_response if answer else utterance
+                matches = [
+                    slot
+                    for slot in state.active_flow_state.offered_slots
+                    if slot.get("when")
+                    and slot.get("provider_id")
+                    and slot.get("starts_at")
+                    and str(slot["when"]).casefold() in (selection or "").casefold()
+                ]
+                if not matches and selection and state.active_flow_state.offered_slots:
+                    matches = _clock_matches(
+                        selection,
+                        state.active_flow_state.offered_slots,
+                        session.configuration.clinic.timezone,
+                    )
+                if (
+                    len(matches) == 1
+                    and matches[0].get("provider_id")
+                    and matches[0].get("when")
+                    and (answer or "?" not in utterance)
+                ):
+                    state.chosen_slot = {
+                        key: str(matches[0][key]) for key in ("provider_id", "starts_at", "when")
+                    }
             return None
         confirmation = state.confirmation_state
         if operation.status != "executing":
@@ -1234,6 +1374,24 @@ class AppointmentFlow:
                 and confirmation.action == operation.action
                 and confirmation.action_params == operation.params
             )
+            if valid and answer is True and state.reply_cut_off:
+                # Allow one full, new readback. Missing marks cannot prove consent.
+                if operation.repeated_readback:
+                    state.appointment_operation = None
+                    state.chosen_slot = None
+                    confirmation.reset()
+                    state.active_flow_state.transition(FlowStep.COLLECTING_DETAILS)
+                    return Direct(
+                        spoken(state.language, "unavailable"), operation.action, needs_staff=True
+                    )
+                operation.repeated_readback = True
+                confirmation.request(
+                    operation.action,
+                    operation.params,
+                    operation.summary,
+                    state.confirmation_timeout_seconds,
+                )
+                return Direct(operation.summary, operation.action)
             if valid and answer is None and not operation.asked_again and leans_yes(utterance):
                 # It sounded like a yes but was not clear. Dropping the offer would have
                 # the model make it again in the same words (17 Nov: four times), so the
@@ -1243,6 +1401,7 @@ class AppointmentFlow:
             if not valid or answer is not True:
                 # Revisions and interruptions discard the old proposal, even after a previous yes.
                 state.appointment_operation = None
+                state.chosen_slot = None
                 confirmation.reset()
                 state.active_flow_state.transition(FlowStep.COLLECTING_DETAILS)
                 if answer is False and only_a_no(utterance):
@@ -1285,7 +1444,10 @@ class AppointmentFlow:
                     request, identity, RescheduleAppointment.model_validate(params), operation.key
                 )
                 key = "moved"
-            provider, timezone = await self._provider(session, state, result.provider_id)
+            # The proposal already read these. Only older, restored operations need a lookup.
+            provider, timezone = operation.provider_name, operation.timezone
+            if timezone is None:
+                provider, timezone = await self._provider(session, state, result.provider_id)
             following = (
                 state.still_to_book[0]
                 if operation.action == "book_appointment" and state.still_to_book
@@ -1311,7 +1473,9 @@ class AppointmentFlow:
                     provider=provider,
                 )
         except ApplicationError as error:
-            operation.status = "completed"
+            operation.status = "failed"
+            state.chosen_slot = None
+            state.active_flow_state.offered_slots.clear()
             confirmation.reset()
             state.active_flow_state.transition(FlowStep.FAILED)
             localized = {
@@ -1329,6 +1493,7 @@ class AppointmentFlow:
             )
             return Direct(message, operation.action)
         operation.status = "completed"
+        state.chosen_slot = None
         confirmation.reset()
         state.active_flow_state.transition(FlowStep.COMPLETED)
         if operation.action == "book_appointment":

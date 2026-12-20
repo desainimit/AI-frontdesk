@@ -431,9 +431,12 @@ class AppointmentOperation(BaseModel):
     params: dict[str, Any]
     key: str
     summary: str
-    status: Literal["proposed", "executing", "completed"] = "proposed"
+    provider_name: str = ""
+    timezone: str | None = None
+    status: Literal["proposed", "executing", "completed", "failed"] = "proposed"
     # The caller's reply seemed a yes but was not clear, and they were asked again.
     asked_again: bool = False
+    repeated_readback: bool = False
 
 
 class TranscriptTurn(BaseModel):
@@ -474,6 +477,8 @@ class ConversationState(BaseModel):
     # An inference about a patient, kept in memory for this call: never stored or shown.
     mood_state: MoodState = Field(default_factory=MoodState, exclude=True)
 
+    # A choice is neither a reservation nor consent to write.
+    chosen_slot: dict[str, str] | None = None
     appointment_draft: AppointmentDraft | None = None
     appointment_operation: AppointmentOperation | None = None
 
@@ -575,6 +580,19 @@ class ConversationState(BaseModel):
             > MAX_TRANSCRIPT_BYTES
         ):
             self.transcript_turns.pop(0)
+
+    def clear_patient_context(self) -> None:
+        self.caller_name = self.caller_history = self.earlier_summary = None
+        self.recent_lookups.clear()
+        self.listed_own_appointments = False
+        self.booked_this_call.clear()
+        self.confirmation_state.reset()
+        self.appointment_operation = None
+        self.appointment_draft = None
+        self.chosen_slot = None
+        self.booking_for = None
+        self.still_to_book.clear()
+        self.active_flow_state.reset()
 
     def record_lookup(self, tool: str, result: dict[str, Any]) -> None:
         digest = json.dumps(result, ensure_ascii=False, default=str)[:300]

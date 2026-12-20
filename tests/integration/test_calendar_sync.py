@@ -152,9 +152,13 @@ async def test_bookings_reach_the_calendar_and_its_busy_time_blocks_slots(
         hour=10, minute=0, second=0, microsecond=0
     )
     appointments = AppointmentService(uow, calendars)
-    booked = await appointments.book(
-        owner, BookAppointment(provider_id=provider.id, patient_id=patient.id, starts_at=start)
-    )
+    command = BookAppointment(provider_id=provider.id, patient_id=patient.id, starts_at=start)
+    key = f"retry-{provider.id}"
+    booked = await appointments.book(owner, command, key)
+    # A competing event first seen on retry cannot erase an already committed result.
+    google.add("competing", start, start + timedelta(minutes=30))
+    assert await appointments.book(owner, command, key) == booked
+    google.events.pop("competing")
     assert isinstance(tenancy.settings.worker_database_url, SecretStr)
     worker_settings = settings.model_copy(
         update={"database_url": tenancy.settings.worker_database_url}

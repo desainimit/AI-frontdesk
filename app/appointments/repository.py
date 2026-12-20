@@ -1,14 +1,16 @@
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, false, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.appointments.commands import RelatedScope
 from app.appointments.models import Appointment, AppointmentCounter
 from app.auth.context import ActorType, RequestContext
 from app.core.database.domain import ScopedRepository
+from app.core.errors import ConflictError
 from app.patients.models import Patient
 
 
@@ -90,18 +92,36 @@ class AppointmentRepository(ScopedRepository[Appointment]):
             )
         ).all()
 
-    async def in_series(self, series_id: UUID) -> Sequence[Appointment]:
-        """The visits booked together as repeats, soonest first."""
-        return (
-            await self._session.scalars(
-                select(Appointment)
-                .where(
-                    Appointment.tenant_id == self._context.tenant_id,
-                    Appointment.series_id == series_id,
-                )
-                .order_by(Appointment.starts_at)
+    async def related(
+        self, anchor: Appointment, scope: RelatedScope, *, lock: bool = False
+    ) -> Sequence[Appointment]:
+        column = {
+            "group": Appointment.group_id,
+            "class": Appointment.class_id,
+            "series": Appointment.series_id,
+        }[scope]
+        key = getattr(anchor, column.key)
+        if key is None or self._context.actor_type == ActorType.CALLER:
+            return []
+        query = (
+            select(Appointment)
+            .where(
+                Appointment.tenant_id == self._context.tenant_id,
+                column == key,
+                Appointment.status == "booked",
+                Appointment.starts_at > datetime.now(UTC),
             )
-        ).all()
+            .order_by(Appointment.starts_at, Appointment.id)
+            .limit(105)
+        )
+        if lock:
+            # An already loaded anchor can have changed while waiting for the lock.
+            query = query.with_for_update().execution_options(populate_existing=True)
+        rows = (await self._session.scalars(query)).all()
+        if len(rows) >= 105:
+            # Never present a truncated series as "all upcoming".
+            raise ConflictError()
+        return rows
 
     async def between(
         self, provider_id: UUID, start: datetime, end: datetime

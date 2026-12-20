@@ -121,8 +121,16 @@ async def provision_worker(settings: Settings) -> None:
                 f"ON calls TO {quoted}"
             )
             await connection.exec_driver_sql(
-                f"GRANT SELECT (id, tenant_id, version, status, starts_at) "
+                "GRANT SELECT (id, tenant_id, version, status, starts_at, ends_at, "
+                "provider_id, service_id, class_id) "
                 f"ON appointments TO {quoted}"
+            )
+            # Only enough to verify a queued offer under the tenant policy before sending.
+            await connection.exec_driver_sql(
+                "GRANT SELECT (id, tenant_id, status, offered_for, offered_at, offer_expires_at, "
+                "offered_version, offered_provider_id, offered_service_id, "
+                "offered_starts_at, offered_ends_at) "
+                f"ON waitlist_entries TO {quoted}"
             )
             # The worker reads each clinic's settings to apply them (how long transcripts
             # are kept, and later the wording of messages). It cannot change them.

@@ -12,8 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.engine import Done, Engine, Event, Handoff, Say, Working
 from app.ai.llm.base import LLMProvider
-from app.ai.memory import summarize_earlier
-from app.ai.prompts import HISTORY_TURNS
+from app.ai.memory import pending_summary, refresh_summary
 from app.ai.session import Session
 from app.ai.usage import record_turn
 from app.ai.wording import filler, holding, spoken
@@ -23,7 +22,7 @@ from app.conversation.backchannel import is_closing, is_line_check, says_farewel
 from app.conversation.manager import ConversationStateManager
 from app.conversation.mood import fresh
 from app.conversation.promises import announces_lookup
-from app.conversation.state import ConversationState, Mood, SafetyDecision, TranscriptTurn
+from app.conversation.state import ConversationState, Mood, SafetyDecision
 from app.conversation.store import ConversationStateStore
 from app.core.database.rls import set_tenant_scope
 from app.core.errors import ApplicationError
@@ -37,8 +36,6 @@ from app.tickets.service import open_ticket
 from app.voice.acknowledge import (
     acknowledgement,
     after_acknowledgement,
-    all_acknowledgements,
-    all_comforts,
     comforting,
 )
 from app.voice.metrics import VoiceMetrics
@@ -67,7 +64,6 @@ MAX_HOLDS = 3
 UNCLEAR_BELOW = 0.5
 UNCLEAR_MAX_WORDS = 3
 # Turns out of the model's view are summarized in batches of this many.
-SUMMARY_EVERY_TURNS = 10
 SUMMARY_SECONDS = 8.0
 TICKETS = {
     "requested": "Caller asked to speak to someone",
@@ -127,7 +123,6 @@ class CallReceptionist:
         # Acknowledgements said so far, so the next one is a different word.
         self._acks = 0
         self._last_ack: str | None = None
-        self._warming: asyncio.Task[None] | None = None
         # The mood last counted, so a mood that lasts several turns is counted once.
         self._counted_mood = Mood.NEUTRAL
         self._caller_closing = False
@@ -156,11 +151,17 @@ class CallReceptionist:
         if (
             result.confidence < UNCLEAR_BELOW
             and len(result.text.split()) <= UNCLEAR_MAX_WORDS
-            and not self._asked_again
+            and (not self._asked_again or self.state.awaiting_confirmation)
         ):
             # Probably misheard: ask once rather than answer the wrong thing. A second
             # unclear answer goes to the model, which can still ask in its own words.
             self._asked_again = True
+            if (
+                self.state.appointment_operation
+                and self.state.appointment_operation.status == "proposed"
+            ):
+                self.state.confirmation_state.reset()
+                self.state.appointment_operation = None
             await self._respond(self._lines(spoken(self.state.language, "line_unclear")))
             return
         self._asked_again = False
@@ -232,36 +233,6 @@ class CallReceptionist:
         )
         await self._respond(self._lines(line), fillers=False)
 
-    def warm_acknowledgements(self) -> None:
-        """Make the acknowledgements' audio now, one at a time, so each plays at once
-        when needed. Made once per voice and kept for later calls."""
-        pipeline = self.pipeline
-        if pipeline is None or pipeline.phrases is None:
-            return
-
-        language = self.state.language
-        lines = [(line, NEUTRAL) for line in all_acknowledgements(language)]
-        if self.state.mood_state.enabled:
-            lines += [
-                (as_speaker(line, language, self._gender), delivery)
-                for line, delivery in all_comforts(language)
-            ]
-
-        async def warm() -> None:
-            for line, delivery in lines:
-                speech = await pipeline.prepare(line, cache=True, delivery=delivery)
-                try:
-                    async for _ in speech.frames():
-                        pass
-                finally:
-                    speech.cancel()
-
-        async def quietly() -> None:
-            with suppress(Exception):
-                await warm()
-
-        self._warming = asyncio.create_task(quietly())
-
     def _saying_goodbye(self, text: str) -> bool:
         """The caller is done ("bye", "you can cut the call", "no, thanks" after "anything
         else?") and nothing is waiting on their answer."""
@@ -312,8 +283,14 @@ class CallReceptionist:
             await self._end_call("goodbye")
             return
         if times == 1:
+            # A yes to "still there?" must never authorize an outstanding proposal.
+            question = (
+                self.state.confirmation_state.prompt if self.state.awaiting_confirmation else None
+            )
+            if self.state.identity_state.pending_name or handover.pending(self.state):
+                question = self.state.last_agent_response
             await self._respond(
-                self._lines(spoken(self.state.language, "still_there")), fillers=False
+                self._lines(question or spoken(self.state.language, "still_there")), fillers=False
             )
             return
         await self._respond(
@@ -381,7 +358,6 @@ class CallReceptionist:
                         "call_speech_failed",
                         extra={
                             "error_type": error.code,
-                            "reason": str(error),
                             "provider": pipeline.tts.name,
                         },
                     )
@@ -454,8 +430,14 @@ class CallReceptionist:
                 deadlines = [at for at in (ack_at, fill_at, hold_at) if at is not None]
                 try:
                     wait = max(0.0, min(deadlines) - monotonic()) if deadlines else None
-                    event = await asyncio.wait_for(events.get(), wait)
+                    async with asyncio.timeout(wait):
+                        event = await events.get()
                 except TimeoutError:
+                    # A delayed event loop can wake both the timer and producer together.
+                    # Give a ready answer or lookup priority over another TTS request.
+                    await asyncio.sleep(0)
+                    if not events.empty():
+                        continue
                     # Whichever was due first; a timer can wake a little early.
                     due = min(deadlines)
                     if hold_at is not None and hold_at == due:
@@ -526,7 +508,8 @@ class CallReceptionist:
                             used=self._said_lines,
                         )
                         if line is not None:
-                            narrated, fill_at = True, None
+                            narrated = True
+                            ack_at = fill_at = None
                             line = follows_ack(line)
                             if line:
                                 await enqueue(line, record=False)
@@ -543,7 +526,7 @@ class CallReceptionist:
             # The reply is over once the caller has heard its last word; a barge-in
             # before then still counts as talking over it.
             await pipeline.wait_played()
-            finished = True
+            finished = not failed and all(speech.played for speech, record in items if record)
         finally:
             # The caller spoke over the reply, or hung up: stop writing it at once.
             for task in (producer, player):
@@ -553,13 +536,17 @@ class CallReceptionist:
                     await task
             for speech, _ in items:
                 speech.cancel()
-            self._remember(items, finished, pipeline.interrupted_at, failed)
+            self._remember(items, pipeline.interrupted_at, failed)
             self._count_mood()
             with suppress(Exception):
                 await self.store.save(self.state, self.store_ttl_seconds)
-            first_audio = self._first_audio(items)
-            if first_audio is not None:
-                self.metrics.record_first_audio(first_audio)
+            first_sound = self._first_audio(items)
+            if first_sound is not None:
+                self.metrics.record_first_audio(first_sound)
+            first_audio = self._first_audio(
+                [(speech, record) for speech, record in items if record]
+            )
+            self._turn_started = None
             if done is not None:
                 self.metrics.record_llm_latency(float(done.total_ms), done.model or "model")
                 await record_turn(
@@ -580,8 +567,8 @@ class CallReceptionist:
             await self._end_call("goodbye")
 
     def _first_audio(self, items: list[tuple[Speech, bool]]) -> int | None:
-        """Milliseconds from the end of the caller's words to the first sound of the reply."""
-        started, self._turn_started = self._turn_started, None
+        """Measure first sound for telemetry and first answer separately for analytics."""
+        started = self._turn_started
         heard = [speech.started_at for speech, _ in items if speech.started_at is not None]
         if started is None or not heard:
             return None
@@ -589,38 +576,16 @@ class CallReceptionist:
 
     def _keep_summary(self) -> None:
         """Summarize, in the background, turns that have moved out of the model's view."""
-        state = self.state
-        hidden_until = state.turns_appended - HISTORY_TURNS
-        if (
-            self.summarizer is None
-            or hidden_until - state.summarized_through < SUMMARY_EVERY_TURNS
-            or (self._summarizing is not None and not self._summarizing.done())
-        ):
+        if self.summarizer is None or (self._summarizing and not self._summarizing.done()):
             return
-        first_kept = state.turns_appended - len(state.transcript_turns)
-        start = max(state.summarized_through, first_kept) - first_kept
-        turns = state.transcript_turns[start : hidden_until - first_kept]
-        self._summarizing = asyncio.create_task(self._summarize(turns, hidden_until))
-
-    async def _summarize(self, turns: list[TranscriptTurn], through: int) -> None:
-        if self.summarizer is None or not turns:
-            return
-        try:
-            async with asyncio.timeout(SUMMARY_SECONDS):
-                summary = await summarize_earlier(
-                    self.summarizer, self.state.earlier_summary, turns
-                )
-        except Exception:
-            # The model still has the recent turns; the summary is tried again later.
-            logger.warning("call_summary_update_failed")
-            return
-        self.state.earlier_summary = summary[:2000]
-        self.state.summarized_through = through
+        if pending := pending_summary(self.state):
+            self._summarizing = asyncio.create_task(
+                refresh_summary(self.summarizer, self.state, *pending, SUMMARY_SECONDS)
+            )
 
     def _remember(
         self,
         items: list[tuple[Speech, bool]],
-        finished: bool,
         stopped_at: float | None,
         failed: bool = False,
     ) -> None:
@@ -636,15 +601,19 @@ class CallReceptionist:
         for speech, record in items:
             if not record:
                 continue
-            if (finished and not failed) or speech.played:
+            if speech.played:
                 heard.append(speech.text)
                 continue
             if unsaid or speech.started_at is None:
                 unsaid.append(speech.text)
                 continue
+            if stopped_at is None or stopped_at < speech.started_at:
+                # No matching playback acknowledgment. Do not invent a heard transcript.
+                unsaid.append(speech.text)
+                continue
             # Talked over while it played.
             cut = True
-            partial = speech.heard(stopped_at or monotonic())
+            partial = speech.heard(stopped_at)
             if partial:
                 heard.append(partial + " —")
             unsaid.append(speech.text)
@@ -655,7 +624,9 @@ class CallReceptionist:
             self.state.said_farewell = says_farewell(text)
         # A reply cut off before a word of it played was never said at all, unless the
         # voice failed on it: then the caller is waiting for it.
-        cut = cut or bool(heard and unsaid) or (failed and bool(unsaid))
+        cut = cut or bool(
+            unsaid and (heard or failed or self.state.awaiting_confirmation or stopped_at is None)
+        )
         self.state.reply_cut_off = cut
         self.state.unsaid = " ".join(unsaid)[:1000] if cut else None
         self._unsaid = unsaid if cut else []

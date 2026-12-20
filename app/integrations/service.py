@@ -709,6 +709,8 @@ class IntegrationService:
         async with self._sessions.begin() as session:
             scope = await self._enter(session, actor, write=True)
             row = await self._locked(session, scope, integration_id)
+            if row.purpose == Purpose.PAYMENTS:
+                raise IntegrationValidationError()
             if row.uses_platform_account and row.revision == command.revision + 1:
                 view = await self._result(session, row)
             else:

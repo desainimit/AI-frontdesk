@@ -3,6 +3,7 @@
 import re
 from datetime import date, datetime, time
 from enum import StrEnum
+from graphlib import CycleError, TopologicalSorter
 from itertools import pairwise
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -14,7 +15,7 @@ from app.ai.catalog import APPOINTMENT_TOOLS, SAFE_READ_TOOLS, SUPPORT_TOOLS
 from app.calls.verification import VerificationPolicy
 from app.conversation.locales import LanguagePolicy
 from app.languages import as_speaker, family, known, normalize, pack
-from app.settings.industries import BusinessType
+from app.settings.industries import SALON_TEMPLATES, BusinessType
 
 # A greeting's places for the assistant's name and the clinic's.
 ASSISTANT, CLINIC = "{assistant}", "{clinic}"
@@ -223,15 +224,176 @@ class CallSettings(Section):
         return self
 
 
+class ClassTime(Section):
+    weekday: int = Field(ge=0, le=6, strict=True)
+    starts: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][05]$")
+
+
+class BookingOverride(Section):
+    scope: Literal["location", "provider", "service"]
+    target_id: UUID
+    cancellation_notice_minutes: int | None = Field(default=None, ge=0, le=43200)
+    rescheduling_enabled: bool | None = None
+    start_interval_minutes: int | None = Field(default=None, ge=5, le=240, multiple_of=5)
+    minimum_notice_minutes: int | None = Field(default=None, ge=0, le=43200)
+    booking_horizon_days: int | None = Field(default=None, ge=1, le=365)
+    extra_minutes: int | None = Field(default=None, ge=0, le=240, multiple_of=5)
+    staff_only: bool = False
+    booking_question: str = Field(default="", max_length=240)
+    class_times: list[ClassTime] = Field(default_factory=list[ClassTime], max_length=84)
+    class_capacity: int | None = Field(default=None, ge=2, le=52)
+
+    @model_validator(mode="after")
+    def seats_require_service(self) -> "BookingOverride":
+        if self.class_capacity and self.scope != "service":
+            raise ValueError("Set class capacity on a service")
+        if self.class_times and not self.class_capacity:
+            raise ValueError("Set a class capacity before setting a timetable")
+        if len({(item.weekday, item.starts) for item in self.class_times}) != len(self.class_times):
+            raise ValueError("List each class start once")
+        return self
+
+
+class ServiceRequirement(Section):
+    service_id: UUID
+    prior_service_id: UUID
+    minimum_days: int = Field(default=0, ge=0, le=3650)
+    valid_days: int | None = Field(default=None, ge=1, le=3650)
+
+    @model_validator(mode="after")
+    def valid_interval(self) -> "ServiceRequirement":
+        if self.service_id == self.prior_service_id:
+            if not self.minimum_days or self.valid_days is not None:
+                raise ValueError("For a repeat interval, set only a positive minimum gap")
+        elif self.valid_days is not None and self.valid_days <= self.minimum_days:
+            raise ValueError("Validity must be longer than the minimum gap")
+        return self
+
+
+class ResourcePool(Section):
+    name: str = Field(min_length=1, max_length=80)
+    capacity: int = Field(ge=1, le=100)
+    services: list[UUID] = Field(min_length=1, max_length=100)
+
+
+class SessionPack(Section):
+    name: str = Field(min_length=1, max_length=80)
+    service_id: UUID
+    price_id: str = Field(pattern=r"^price_[a-zA-Z0-9]{1,100}$")
+    credits: int = Field(ge=1, le=500)
+    valid_days: int = Field(ge=1, le=3650)
+    enabled: bool = True
+    debit_no_show: bool = False
+    kind: Literal["package", "membership", "deposit"] = "package"
+    allow_promotions: bool = False
+    allow_refunds: bool = False
+    rollover_limit: int = Field(default=0, ge=0, le=500)
+    additional_services: list[UUID] = Field(default_factory=list[UUID], max_length=40)
+
+    @model_validator(mode="after")
+    def valid_terms(self) -> "SessionPack":
+        if self.rollover_limit and self.kind != "membership":
+            raise ValueError("Only memberships can roll over credits")
+        if self.kind == "membership" and self.allow_refunds:
+            raise ValueError("Membership refunds require review in Stripe")
+        if self.kind == "deposit" and (
+            self.credits != 1 or self.additional_services or self.debit_no_show
+        ):
+            raise ValueError("A deposit applies to a single appointment")
+        if len({self.service_id, *self.additional_services}) != 1 + len(self.additional_services):
+            raise ValueError("Choose each included service once")
+        return self
+
+
 class SchedulingSettings(Section):
     # Used when a booking names no appointment type.
     default_appointment_minutes: int = Field(default=30, ge=5, le=240, multiple_of=5)
+    start_interval_minutes: int | None = Field(default=None, ge=5, le=240, multiple_of=5)
     minimum_notice_minutes: int = Field(default=60, ge=0, le=43200)
     booking_horizon_days: int = Field(default=60, ge=1, le=365)
     cancellation_notice_minutes: int = Field(default=120, ge=0, le=43200)
     rescheduling_enabled: bool = True
     # New patients (callers, and family they book for) are asked their date of birth.
     ask_date_of_birth: bool = False
+    waitlist_enabled: bool | None = None
+    successive_offers: bool = False
+    offer_minutes: int = Field(default=30, ge=5, le=1440)
+    offer_recipients: int = Field(default=3, ge=1, le=10)
+    waitlist_priority: Literal["oldest", "earliest_deadline", "staff"] = "oldest"
+    waitlist_prefer_whatsapp: bool = False
+    walk_ins_enabled: bool = True
+    recurrence_enabled: bool = True
+    max_occurrences: int = Field(default=12, ge=2, le=52)
+    linked_bookings_enabled: bool = False
+    customer_term: str = Field(default="", max_length=40)
+    staff_term: str = Field(default="", max_length=40)
+    service_term: str = Field(default="", max_length=40)
+    packs: list[SessionPack] = Field(default_factory=list[SessionPack], max_length=40)
+    overrides: list[BookingOverride] = Field(default_factory=list[BookingOverride], max_length=100)
+    requirements: list[ServiceRequirement] = Field(
+        default_factory=list[ServiceRequirement], max_length=100
+    )
+    resources: list[ResourcePool] = Field(default_factory=list[ResourcePool], max_length=40)
+
+    @model_validator(mode="after")
+    def unique_rules(self) -> "SchedulingSettings":
+        dependencies = {(item.service_id, item.prior_service_id) for item in self.requirements}
+        if len(dependencies) != len(self.requirements):
+            raise ValueError("Use one rule per pair of services")
+        graph = TopologicalSorter[UUID]()
+        for service, prior in dependencies:
+            if service != prior:
+                graph.add(service, prior)
+        try:
+            graph.prepare()
+        except CycleError:
+            raise ValueError("Service prerequisites must not form a cycle") from None
+        if len({item.price_id for item in self.packs}) != len(self.packs):
+            raise ValueError("Use a separate Stripe price for each package")
+        if len({(item.scope, item.target_id) for item in self.overrides}) != len(self.overrides):
+            raise ValueError("Use one override per location, staff member or service")
+        if len({pool.name.casefold() for pool in self.resources}) != len(self.resources):
+            raise ValueError("Each shared resource needs a unique name")
+        if any(len(set(pool.services)) != len(pool.services) for pool in self.resources):
+            raise ValueError("Select a service once per resource")
+        return self
+
+    @property
+    def seat_limit(self) -> int:
+        return next((item.class_capacity for item in self.overrides if item.class_capacity), 1)
+
+    @property
+    def class_times(self) -> set[tuple[int, str]]:
+        return {(item.weekday, item.starts) for rule in self.overrides for item in rule.class_times}
+
+    @property
+    def allows_rescheduling(self) -> bool:
+        return self.rescheduling_enabled or any(
+            rule.rescheduling_enabled for rule in self.overrides
+        )
+
+    def for_booking(
+        self, location: UUID | None, provider: UUID, service: UUID | None
+    ) -> "SchedulingSettings":
+        targets = {"location": location, "provider": provider, "service": service}
+        matches = {
+            item.scope: item for item in self.overrides if targets[item.scope] == item.target_id
+        }
+        effective = self.model_copy()
+        for scope in targets:
+            if rule := matches.get(scope):
+                if rule.rescheduling_enabled is not None:
+                    effective.rescheduling_enabled = rule.rescheduling_enabled
+                if rule.cancellation_notice_minutes is not None:
+                    effective.cancellation_notice_minutes = rule.cancellation_notice_minutes
+                if rule.start_interval_minutes is not None:
+                    effective.start_interval_minutes = rule.start_interval_minutes
+                if rule.minimum_notice_minutes is not None:
+                    effective.minimum_notice_minutes = rule.minimum_notice_minutes
+                if rule.booking_horizon_days is not None:
+                    effective.booking_horizon_days = rule.booking_horizon_days
+        effective.overrides = list(matches[scope] for scope in targets if scope in matches)
+        return effective
 
 
 def _by_language(values: dict[str, str]) -> dict[str, str]:
@@ -374,6 +536,11 @@ class ClinicConfiguration(Section):
     notifications: NotificationSettings
     privacy: PrivacySettings
     tickets: TicketSettings
+
+    @property
+    def waitlist_enabled(self) -> bool:
+        enabled = self.scheduling.waitlist_enabled
+        return enabled if enabled is not None else self.business_type not in SALON_TEMPLATES
 
     def transfer_targets_now(self, instant: datetime) -> list[TransferTarget]:
         """Where a caller can be put through at this moment, the default first."""

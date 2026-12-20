@@ -166,6 +166,9 @@ async def provision_runtime_role(settings: Settings) -> None:
                 f"updated_at) "
                 f"ON documents TO {quoted_role}"
             )
+            await connection.exec_driver_sql(
+                f"GRANT SELECT, INSERT, UPDATE, DELETE ON waitlist_openings TO {quoted_role}"
+            )
             domain_tables = "locations, providers, patients, appointments"
             await connection.exec_driver_sql(
                 f"REVOKE ALL ON phone_numbers, calls FROM {quoted_role}"
@@ -296,8 +299,8 @@ async def provision_runtime_role(settings: Settings) -> None:
             # Conversations and tickets are worked on here; nothing in them is deleted
             # except a test chat. What a reply cost is only ever added.
             await connection.exec_driver_sql(
-                f"GRANT SELECT, INSERT, UPDATE ON conversations, tickets, waitlist_entries "
-                f"TO {quoted_role}"
+                "GRANT SELECT, INSERT, UPDATE ON conversations, tickets, waitlist_entries, "
+                f"session_purchases TO {quoted_role}"
             )
             await connection.exec_driver_sql(f"GRANT DELETE ON conversations TO {quoted_role}")
             await connection.exec_driver_sql(

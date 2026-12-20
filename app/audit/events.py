@@ -2,6 +2,8 @@ from enum import StrEnum
 
 
 class AuditAction(StrEnum):
+    WAITLIST_PRIORITY = "waitlist_priority"
+    WAITLIST_REMOVED = "waitlist_removed"
     TENANT_CREATED = "tenant_created"
     EMERGENCY_DETECTED = "emergency_detected"
     HUMAN_TRANSFER_REQUESTED = "human_transfer_requested"

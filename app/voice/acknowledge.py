@@ -9,7 +9,6 @@ import re
 
 from app.conversation.state import Mood
 from app.languages import CODES, all_packs, normalize, pack
-from app.voice.tts.delivery import Delivery, for_mood
 
 # Varied, taken in turn; never one that promises a lookup (the model decides that).
 ACKS: dict[str, tuple[str, ...]] = {code: pack(code).acks for code in CODES}
@@ -58,18 +57,6 @@ def acknowledgement(
     if choice == last and len(pool) > 1:
         choice = pool[(turn + 1) % len(pool)]
     return choice
-
-
-def all_acknowledgements(language: str) -> tuple[str, ...]:
-    words = pack(language)
-    lines = (*words.acks, *words.question_acks)
-    return tuple(dict.fromkeys(lines))
-
-
-def all_comforts(language: str) -> tuple[tuple[str, Delivery], ...]:
-    """Every kind word this language has, with how it is said."""
-    words = pack(language)
-    return tuple((line, for_mood(mood)) for mood in COMFORTED for line in words.comfort[mood.value])
 
 
 def after_acknowledgement(text: str, language: str) -> str:

@@ -162,6 +162,26 @@ Keep application credentials, database URLs and the server's GitHub keys on
 the host. To revoke deploy access, remove just the restricted public key
 entry and delete the corresponding environment secret.
 
+### If the runner cannot load the key
+
+For `Load key ... error in libcrypto` or `Cannot load VOXTERON_DEPLOY_KEY`,
+check the dedicated deployment key on the trusted workstation. This PowerShell
+command discards the public output and makes no network connection.
+
+```powershell
+ssh-keygen -y -P '' -f "$HOME\.ssh\voxteron_actions" > $null
+if ($LASTEXITCODE -ne 0) { throw 'Check the deployment key file and passphrase.' }
+```
+
+If the check passes, open **Frontend → Settings → Environments → production**
+and update **VOXTERON_DEPLOY_KEY** under **Environment secrets**. Use the full
+multiline contents of `voxteron_actions`, including the BEGIN and END lines.
+Keep the file private. The `.pub` file belongs on the VPS. Never upload your
+Oracle login key. Start a new **Deploy Voxteron** run on `master` when ready.
+
+If the key loads but SSH still reports `Permission denied (publickey)`, verify
+that the matching public key is on the restricted line for `ubuntu` above.
+
 ## 4. Release and verify
 
 1. Review both master heads, migration compatibility, environment changes and

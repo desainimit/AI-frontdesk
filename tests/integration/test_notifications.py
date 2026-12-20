@@ -26,7 +26,8 @@ from app.locations.service import LocationService
 from app.notifications import delivery
 from app.notifications.delivery import MessageDelivery
 from app.notifications.models import OutboundMessage
-from app.notifications.service import NoClinicNumberError, NotificationService, TestMessage
+from app.notifications.service import NoClinicNumberError, NotificationService
+from app.notifications.service import TestMessage as MessageTestRequest
 from app.patients.schemas import CreatePatient, UpdatePatient
 from app.patients.service import PatientService
 from app.providers.schemas import CreateProvider
@@ -195,5 +196,5 @@ async def test_a_booking_queues_its_messages_and_the_worker_sends_them(
     # A clinic without a number cannot send a test text.
     with pytest.raises(NoClinicNumberError):
         await NotificationService(uow, tenancy.settings).send_test(
-            tenancy.context(tenancy.b), TestMessage(channel="sms", to=CLINIC_NUMBER)
+            tenancy.context(tenancy.b), MessageTestRequest(channel="sms", to=CLINIC_NUMBER)
         )

@@ -1,6 +1,6 @@
 # Workspaces and provider connections
 
-These features are always on. Each clinic may connect its own Twilio, Telnyx, speech, AI-model and embeddings accounts; anything it has not connected is served by the platform account a platform administrator saved in platform settings (see [clinic settings and default data](settings.md)).
+Each business may connect its own Twilio, Telnyx, speech, AI model and embeddings accounts. For these providers the platform can supply an account in [platform settings](settings.md). Stripe Checkout requires the business's own verified connection.
 
 Run `python -m app.setup` before starting the API and the worker. It applies every migration, provisions the restricted API and worker logins, and runs the optional Super Admin bootstrap. See [fresh installation](fresh-install.md).
 
@@ -49,10 +49,13 @@ Supported connections:
 | `telephony` (slot `telnyx`) | `telnyx` | `api_key` and `public_key` | `account_identifier` (user UUID), `texml_application_id`, `messaging_profile_id` |
 | `stt` | `deepgram`, `azure_speech` | `api_key` / `speech_key` | model and language / region and language |
 | `tts` | `elevenlabs`, `azure_speech` | `api_key` / `speech_key` | model and voice / region and voices |
-| `llm` | `gemini`, `openrouter` | `api_key` | `model`, limited to the allowed AI models in platform settings; optional `thinking_level` |
+| `llm` | `gemini`, `openrouter` | `api_key` and optional `standby_api_key` | `model` from the platform's allowed models and optional `thinking_level` |
+| `payments` | `stripe` | `api_key` and `webhook_secret` | Register `/webhooks/v1/stripe/{tenant_id}` for that business's account |
 | `embeddings` | `gemini`, `openrouter` | `api_key` | `gemini-embedding-2` or `openai/text-embedding-3-small`, both at 1536 dimensions to match the index |
 
 Telephony accepts Twilio in `primary` and Telnyx in `telnyx` simultaneously. See [Telephony](telephony.md) for routing and callback setup. Speech has no separate fallback slot.
+
+For model credit failover, use a different key with independent quota at the same provider and permission to process the same business data. Both keys must pass verification. Two keys sharing the same exhausted balance cannot provide credit failover. A reply that has already started streaming cannot be replayed on another account.
 
 Behaviour to rely on:
 

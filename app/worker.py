@@ -99,7 +99,14 @@ async def build_queues(settings: Settings, stack: AsyncExitStack) -> list[Queue]
     sessions = database.session_factory
 
     outbox = OutboxStore(sessions, 90)
-    await outbox.check()
+    try:
+        await outbox.check()
+    except Exception as failure:
+        logger.error(
+            "worker_dependency_unavailable",
+            extra={"dependency": "postgresql", "error_type": type(failure).__name__},
+        )
+        raise
     # Appointment changes go to the provider's own calendar, when one is connected.
     calendars = CalendarSync(sessions, settings)
     events = EventProcessor(
@@ -131,7 +138,14 @@ async def build_queues(settings: Settings, stack: AsyncExitStack) -> list[Queue]
     jobs = JobRunner(
         WorkflowIntentStore(sessions), WorkflowActivities(sessions, summarize=summarize)
     )
-    await redis.ping()
+    try:
+        await redis.ping()
+    except Exception as failure:
+        logger.error(
+            "worker_dependency_unavailable",
+            extra={"dependency": "redis", "error_type": type(failure).__name__},
+        )
+        raise
     queues = [
         Queue("outbox", events.process_one, 1),
         Queue("jobs", jobs.process_one, 1),

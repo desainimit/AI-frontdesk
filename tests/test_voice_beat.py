@@ -34,7 +34,8 @@ from tests.voice_sim import Line, TimedTTS
 async def test_the_reply_after_an_acknowledgement_does_not_open_with_another(
     monkeypatch: Any,
 ) -> None:
-    monkeypatch.setattr("app.voice.receptionist.record_turn", AsyncMock())
+    recorded = AsyncMock()
+    monkeypatch.setattr("app.voice.receptionist.record_turn", recorded)
     line, tts = Line(), TimedTTS(first_byte=0.0)
     receptionist = receptionist_for(
         ScriptedEngine(
@@ -54,6 +55,7 @@ async def test_the_reply_after_an_acknowledgement_does_not_open_with_another(
     assert tts.requests == ["Okay,", "Can I get your name?"]
     # The caller heard a sound long before the answer was ready.
     assert metrics.record_first_audio.call_args.args[0] < 400
+    assert recorded.call_args.kwargs["first_audio_ms"] >= 490
 
 
 @pytest.mark.asyncio
@@ -67,6 +69,20 @@ async def test_a_quick_reply_needs_no_acknowledgement() -> None:
     finally:
         await pipeline.close()
     assert tts.requests == ["Sure, we're open till five."]
+
+
+@pytest.mark.asyncio
+async def test_answer_ready_on_acknowledgement_deadline_wins(monkeypatch: Any) -> None:
+    monkeypatch.setattr("app.voice.receptionist.ACK_AFTER_SECONDS", 0)
+    line, tts = Line(), TimedTTS(first_byte=0.0)
+    receptionist = receptionist_for(ScriptedEngine([(0.0, Say("We close at five."))]))
+    pipeline = await started_pipeline(line, tts)
+    receptionist.pipeline = pipeline
+    try:
+        await receptionist.reply(TranscriptionResult("When do you close?", True))
+    finally:
+        await pipeline.close()
+    assert tts.requests == ["We close at five."]
 
 
 def test_acknowledgements_vary_and_stay_quiet_for_someone_in_pain() -> None:

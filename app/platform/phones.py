@@ -4,6 +4,7 @@ Assigning a number proves the account owns it, routes it to the clinic and point
 number's call webhooks at this application, so nobody pastes URLs into the provider.
 """
 
+import logging
 import re
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -32,6 +33,7 @@ from app.platform.models import PlatformAuditEvent
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 from app.tenants.models import Tenant
 
+logger = logging.getLogger(__name__)
 TWILIO_TIMEOUT_SECONDS = 8
 PhoneProvider = Literal["twilio", "telnyx"]
 
@@ -252,12 +254,13 @@ class PlatformPhoneService:
         )
 
     async def _telnyx_available(self, country: str, contains: str) -> list[AvailableNumber]:
-        params = {
+        params: dict[str, str | list[str]] = {
             "filter[country_code]": country,
             "filter[limit]": "20",
-            "filter[features]": "voice,sms",
-            "filter[best_effort]": "false",
+            "filter[features][]": ["voice", "sms"],
         }
+        if country in {"US", "CA"}:
+            params["filter[best_effort]"] = "false"
         if contains:
             params["filter[phone_number][contains]"] = contains
         try:
@@ -268,11 +271,10 @@ class PlatformPhoneService:
                 result: list[AvailableNumber] = []
                 for item in items:
                     number = item.get("phone_number", "")
-                    features = {feature["name"] for feature in item["features"]}
-                    if (
-                        not re.fullmatch(r"\+[1-9][0-9]{7,14}", number)
-                        or not {"voice", "sms"} <= features
-                    ):
+                    # Trial accounts can receive masked international numbers.
+                    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", number):
+                        continue
+                    if not {"voice", "sms"} <= {feature["name"] for feature in item["features"]}:
                         continue
                     regions = {
                         region["region_type"]: region["region_name"]
@@ -295,7 +297,16 @@ class PlatformPhoneService:
                         )
                     )
                 return result
-        except (httpx.HTTPError, TypeError, ValueError, KeyError, AttributeError):
+        except (httpx.HTTPError, TypeError, ValueError, KeyError, AttributeError) as error:
+            logger.warning(
+                "telnyx_number_search_failed",
+                extra={
+                    "error_type": type(error).__name__,
+                    "status_code": error.response.status_code
+                    if isinstance(error, httpx.HTTPStatusError)
+                    else None,
+                },
+            )
             raise PhoneServiceUnavailableError() from None
 
     async def _telnyx_purchase(self, command: BuyNumber) -> None:

@@ -40,7 +40,7 @@ PING_SECONDS = 20
 SILENCE_MS = 300
 # What the call is about, so "परसों" is not heard as "बरसों".
 PROMPT = (
-    "Phone call to a medical clinic in India about appointments, doctors and timings. "
+    "Phone call to a service business or clinic in India about appointments, staff and timings. "
     "The caller speaks Hindi, Gujarati, Hinglish or Indian English."
 )
 
@@ -85,12 +85,16 @@ class SarvamLiveStream:
             raise STTTransientError("Live speech send failed") from None
 
     async def results(self) -> AsyncIterator[TranscriptionResult]:
+        last_final = -1
         try:
             while not self._closed:
                 raw = await self._socket.recv()
                 if not isinstance(raw, str) or len(raw) > 65536:
                     raise STTTransientError("Invalid speech response")
-                event = cast(dict[str, Any], json.loads(raw))
+                parsed: object = json.loads(raw)
+                if not isinstance(parsed, dict):
+                    raise STTTransientError("Invalid speech event")
+                event = cast(dict[str, Any], parsed)
                 kind = event.get("event")
                 if kind == "error":
                     if event.get("is_fatal"):
@@ -99,20 +103,29 @@ class SarvamLiveStream:
                 if kind == "vad.speech_start":
                     yield TranscriptionResult("", False, speech_started=True)
                 elif kind in {"transcript.partial", "transcript.final"}:
-                    text = str(event.get("text") or "").strip()[:4000]
+                    index = event.get("utterance_idx")
+                    if isinstance(index, int):
+                        if index <= last_final:
+                            continue
+                        if kind == "transcript.final":
+                            last_final = index
+                    text = event.get("text")
+                    if not isinstance(text, str) or len(text) > 4000:
+                        raise STTTransientError("Invalid speech transcript")
+                    text = text.strip()
                     if not text:
                         continue
                     heard = _language(event.get("language"))
                     yield TranscriptionResult(
                         text,
                         kind == "transcript.final",
-                        float(event.get("language_confidence") or 1.0)
-                        if kind == "transcript.final"
-                        else 1.0,
-                        heard,
+                        # Sarvam reports language confidence, not word accuracy.
+                        language=heard,
                         languages=(heard,) if heard else (),
                     )
                 elif kind == "session.end":
+                    if not self._closed:
+                        raise STTTransientError("Speech stream ended")
                     return
         except ConnectionClosed as error:
             if error.rcvd is not None and error.rcvd.code in _REFUSED:

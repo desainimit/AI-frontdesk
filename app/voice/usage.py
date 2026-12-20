@@ -93,10 +93,10 @@ class _MeteredStream:
         self._stream, self._key, self._rate = stream, key, bytes_per_second
 
     async def send_audio(self, audio: bytes) -> None:
+        await self._stream.send_audio(audio)
         meter = _current.get()
         if meter is not None:
             meter.heard[self._key] += len(audio) / self._rate
-        await self._stream.send_audio(audio)
 
     async def close(self) -> None:
         await self._stream.close()

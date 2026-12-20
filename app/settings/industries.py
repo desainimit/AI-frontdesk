@@ -130,8 +130,8 @@ SALON_TEMPLATES = {
             ("Wellness", "Individual wellness session", 60),
         ),
         "Clarify whether they want a private session or a class only when unclear. Book "
-        "configured individual services. Share published class information and take a "
-        "message for group attendance, capacity, waitlist or recurring arrangements.",
+        "configured private visits or one available class seat. For a party or series, "
+        "take a message. Use the waiting list only when enabled and do not guess capacity.",
         "Hi {{patient_name}}, would you like help finding another session at {{clinic_name}}?",
     ),
 }

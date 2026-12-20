@@ -39,6 +39,15 @@ class Session:
     knowledge: ClinicKnowledge | None = None
 
     @property
+    def available_tools(self) -> frozenset[str]:
+        allowed = self.allowed_tools
+        if not self.configuration.waitlist_enabled:
+            allowed = allowed - {"join_waitlist"}
+        if not self.configuration.scheduling.allows_rescheduling:
+            allowed = allowed - {"reschedule_appointment"}
+        return allowed
+
+    @property
     def call(self) -> CallContext:
         if self.provider_call_id is None:
             raise AssistantAuthorizationError("Not a phone call")

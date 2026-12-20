@@ -166,6 +166,7 @@ class SafetyEngine:
         state.confirmation_state.reset()
         state.appointment_operation = None
         state.appointment_draft = None
+        state.chosen_slot = None
         state.active_flow_state.reset()
         if decision == SafetyDecision.EMERGENCY_PROTOCOL:
             state.active_flow_state.flow_type = FlowType.EMERGENCY_ESCALATION

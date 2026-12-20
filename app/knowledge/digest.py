@@ -1,11 +1,7 @@
 """The clinic's published knowledge, as a conversation is given it.
 
-Most clinics publish a few pages: hours, fees, policies, a FAQ. Those are put whole into
-the fixed part of the instructions, which the model provider keeps cached, so the
-receptionist answers from them at once, in the caller's language, without a search
-that would cost the caller a second model round trip. Only a clinic whose documents do
-not fit is searched; there a quick word match runs before each reply, and the model can
-still search by meaning.
+Small approved reference sheets travel with the fixed instructions. Larger collections
+use the tenant-scoped lexical lookup and semantic search tool.
 """
 
 import logging
@@ -23,9 +19,7 @@ from app.knowledge.parsing import approximate_tokens
 
 logger = logging.getLogger(__name__)
 
-# About three pages of text. Kept in the provider's cache, it costs a fraction of
-# what a search round trip costs in time, and less than one in tokens.
-PROMPT_TOKENS = 3000
+PROMPT_TOKENS = 800
 # Read at most this much to decide; a clinic with more is searched.
 _READ_CHARACTERS = PROMPT_TOKENS * 4 + 4000
 # Words that say nothing about what is asked; matching them would match everything.

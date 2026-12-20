@@ -2,9 +2,17 @@
 
 import asyncio
 import logging
-from uuid import UUID
+from datetime import timedelta
+from uuid import UUID, uuid4
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.runtime import AssistantRuntime
+from app.appointments.waitlist import WaitlistOpening, offer_freed_time
+from app.auth.context import ActorType, RequestContext
+from app.core.database.rls import verify_runtime_role
+from app.core.database.unit_of_work import UnitOfWork
 from app.messaging.service import TextAssistant
 
 logger = logging.getLogger(__name__)
@@ -40,3 +48,68 @@ async def answer_lost_texts(runtime: AssistantRuntime) -> None:
             raise
         except Exception:
             logger.warning("lost_text_recovery_failed")
+        try:
+            await advance_offers(runtime.sessions)
+        except Exception:
+            logger.warning("waitlist_poll_failed")
+
+
+async def advance_offers(sessions: async_sessionmaker[AsyncSession]) -> None:
+    async with sessions.begin() as session:
+        await verify_runtime_role(session)
+        await session.execute(text("SELECT set_config('app.waitlist_backlog', 'on', true)"))
+        due = (
+            await session.execute(
+                select(
+                    WaitlistOpening.tenant_id,
+                    WaitlistOpening.appointment_id,
+                    WaitlistOpening.version,
+                    WaitlistOpening.due_at,
+                )
+                .where(WaitlistOpening.due_at <= func.now())
+                .order_by(WaitlistOpening.due_at)
+                .limit(20)
+            )
+        ).all()
+    for tenant_id, appointment_id, version, due_at in due:
+        unchanged = (
+            WaitlistOpening.tenant_id == tenant_id,
+            WaitlistOpening.appointment_id == appointment_id,
+            WaitlistOpening.version == version,
+            WaitlistOpening.due_at == due_at,
+        )
+        context = RequestContext(uuid4(), tenant_id, None, ActorType.SYSTEM)
+        try:
+            async with UnitOfWork(sessions).transaction(context) as tx:
+                db = tx.appointments.session
+                opening = await db.scalar(
+                    select(WaitlistOpening)
+                    .where(
+                        *unchanged,
+                    )
+                    .with_for_update(skip_locked=True)
+                )
+                if not opening:
+                    continue
+                tenant = await tx.tenants.current()
+                visit = await tx.appointments.get(appointment_id)
+                if not (
+                    tenant
+                    and tenant[0].is_active
+                    and tenant[0].service_state == "live"
+                    and visit
+                    and (opening.starts_at is not None or visit.status == "cancelled")
+                    and await offer_freed_time(context, tx, visit, opening)
+                ):
+                    await db.delete(opening)
+        except Exception:
+            logger.warning("waitlist_round_failed")
+            try:
+                async with UnitOfWork(sessions).transaction(context) as tx:
+                    await tx.appointments.session.execute(
+                        update(WaitlistOpening)
+                        .where(*unchanged)
+                        .values(due_at=func.now() + timedelta(minutes=5))
+                    )
+            except Exception:
+                logger.warning("waitlist_backoff_failed")

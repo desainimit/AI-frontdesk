@@ -15,14 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import ConflictError, NotFoundError
 from app.identity.sessions import platform_scope
-from app.platform.defaults import WorkspaceDefaults, load_defaults
+from app.platform.defaults import WorkspaceDefaults, load_defaults, product_defaults
 from app.platform.models import ClinicTemplate, PlatformAuditEvent
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
+from app.settings.industries import BusinessType
 
 MAX_TEMPLATES = 50
 
 
 class TemplateSummary(BaseModel):
+    business_type: BusinessType = BusinessType.CLINIC
     id: UUID
     name: str
     kind: str
@@ -40,6 +42,7 @@ class NewTemplate(BaseModel):
     kind: str = Field(default="", max_length=40)
     # Copy this template; without one, start from the platform's defaults.
     copy_of: UUID | None = None
+    business_type: BusinessType = BusinessType.CLINIC
 
 
 class SaveTemplate(BaseModel):
@@ -56,6 +59,7 @@ def _view(row: ClinicTemplate) -> TemplateView:
         name=row.name,
         kind=row.kind,
         services=len(defaults.services),
+        business_type=defaults.business_type,
         updated_at=row.updated_at,
         defaults=defaults,
     )
@@ -99,7 +103,11 @@ class PlatformTemplateService:
                 count = len(list(await db.scalars(select(ClinicTemplate.id))))
                 if count >= MAX_TEMPLATES:
                     raise ConflictError()
-                defaults = await template_defaults(db, command.copy_of)
+                defaults = (
+                    await template_defaults(db, command.copy_of)
+                    if command.copy_of or command.business_type == BusinessType.CLINIC
+                    else product_defaults(command.business_type)
+                )
                 row = ClinicTemplate(
                     name=command.name, kind=command.kind, defaults=defaults.model_dump(mode="json")
                 )
@@ -122,6 +130,8 @@ class PlatformTemplateService:
                 row = await db.get(ClinicTemplate, template_id, with_for_update=True)
                 if row is None:
                     raise NotFoundError()
+                if command.defaults.business_type != _view(row).business_type:
+                    raise ConflictError()
                 row.name, row.kind = command.name, command.kind
                 row.defaults = command.defaults.model_dump(mode="json")
                 await db.flush()

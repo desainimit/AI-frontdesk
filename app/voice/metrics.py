@@ -88,7 +88,7 @@ class VoiceMetrics:
             meter.create_histogram(
                 "voice.turn.first_audio.duration",
                 unit="ms",
-                description="From the end of the caller's words to the first sound of the reply",
+                description="Final transcript to first estimated audio, including acknowledgements",
             )
             if meter
             else None

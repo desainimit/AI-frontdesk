@@ -41,6 +41,13 @@ class OutboundMessage(TenantRecord):
         CheckConstraint(
             "status IN ('queued', 'sending', 'sent', 'failed', 'cancelled')", name="status_allowed"
         ),
+        Index(
+            "ix_waitlist_offer_history",
+            "tenant_id",
+            "appointment_id",
+            "recipient",
+            postgresql_where="kind = 'waitlist_offer'",
+        ),
         Index("ix_outbound_messages_due", "available_at", postgresql_where="status = 'queued'"),
     )
     channel: Mapped[str] = mapped_column(String(10))

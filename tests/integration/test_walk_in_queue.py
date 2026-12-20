@@ -4,6 +4,7 @@ walk-in gets the doctor's next free time today and is marked arrived at once."""
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import Mock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -11,6 +12,7 @@ import pytest
 from sqlalchemy import update
 
 from app.appointments.commands import BookAppointment, RecordVisit, WalkIn
+from app.appointments.errors import SlotUnavailableError
 from app.appointments.models import Appointment
 from app.appointments.service import AppointmentService
 from app.auth.context import ActorType
@@ -27,10 +29,19 @@ from tests.integration.test_tenancy import pytestmark as pytestmark
 from tests.integration.test_tenancy import tenancy as tenancy
 
 
-async def test_the_waiting_room_and_a_walk_in(tenancy: TenancyFixture) -> None:
+@pytest.mark.parametrize("hour", [12, 23])
+async def test_the_waiting_room_and_a_walk_in(
+    tenancy: TenancyFixture, monkeypatch: pytest.MonkeyPatch, hour: int
+) -> None:
+    zone = ZoneInfo("Asia/Kolkata")
+    now = datetime.now(zone).replace(hour=hour, minute=5, second=0, microsecond=0).astimezone(UTC)
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = now
+    monkeypatch.setattr("app.appointments.service.datetime", clock)
+    monkeypatch.setattr("app.appointments.availability.datetime", clock)
     clinic = await Clinic(tenancy).open()
     uow = UnitOfWork(clinic.sessions)
-    # Open all day, so a free time today exists whenever this runs.
+    # The last possible half-hour slot in this window starts at 23:00.
     await ClinicService(uow).set_schedule(
         clinic.owner,
         clinic.provider_id,
@@ -41,11 +52,8 @@ async def test_the_waiting_room_and_a_walk_in(tenancy: TenancyFixture) -> None:
             ]
         ),
     )
-    local = datetime.now(ZoneInfo("Asia/Kolkata"))
-    if local.hour == 23 and local.minute >= 15:
-        pytest.skip("Too close to midnight for a free time today.")
     service = AppointmentService(uow)
-    soon = (datetime.now(UTC) + timedelta(days=2)).replace(minute=0, second=0, microsecond=0)
+    soon = (now + timedelta(days=2)).replace(minute=0)
     booked = await service.book(
         clinic.owner,
         BookAppointment(
@@ -54,7 +62,6 @@ async def test_the_waiting_room_and_a_walk_in(tenancy: TenancyFixture) -> None:
         f"queue-{uuid4().hex}",
     )
     # Their time was twenty-five minutes ago (moved back the only way it can be).
-    now = datetime.now(UTC)
     async with clinic.sessions.begin() as session:
         await set_tenant_scope(session, clinic.owner.tenant_id)
         await session.execute(
@@ -75,11 +82,18 @@ async def test_the_waiting_room_and_a_walk_in(tenancy: TenancyFixture) -> None:
     walker = await PatientService(uow).create(
         clinic.owner, CreatePatient(display_name="Ravi Iyer", phone="+919800000003")
     )
-    walked = await service.walk_in(
-        clinic.owner, WalkIn(patient_id=walker.id, provider_id=clinic.provider_id)
-    )
+    command = WalkIn(patient_id=walker.id, provider_id=clinic.provider_id)
+    key = str(uuid4())
+    if hour == 23:
+        with pytest.raises(SlotUnavailableError):
+            await service.walk_in(clinic.owner, command, key)
+        [unchanged] = await service.queue(clinic.owner)
+        assert [row.appointment_id for row in unchanged.waiting] == [booked.id]
+        return
+    walked = await service.walk_in(clinic.owner, command, key)
+    assert (await service.walk_in(clinic.owner, command, key)) == walked
     assert walked.arrived_at is not None and walked.status == "booked"
-    assert walked.starts_at.date() <= (datetime.now(UTC) + timedelta(days=1)).date()
+    assert walked.starts_at == now + timedelta(minutes=25)
     [room] = await service.queue(clinic.owner)
     assert [row.appointment_id for row in room.waiting] == [booked.id, walked.id]
 

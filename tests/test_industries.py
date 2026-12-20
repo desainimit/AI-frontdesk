@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.ai.prompts import prompt_parts
-from app.ai.session import Session
+from app.ai.session import Channel, Session
 from app.conversation.manager import ConversationStateManager
 from app.conversation.state import SafetyDecision
 from app.platform.defaults import product_defaults
@@ -12,7 +12,7 @@ from app.safety.engine import SafetyEngine
 from app.safety.numbers import emergency_lines
 from app.settings.defaults import default_settings
 from app.settings.industries import INDUSTRIES, SALON_TEMPLATES, BusinessType
-from app.settings.schemas import ClinicConfiguration, SettingsSection
+from app.settings.schemas import BookingOverride, ClinicConfiguration, SettingsSection
 
 
 def test_legacy_configuration_and_immutable_industry() -> None:
@@ -74,3 +74,48 @@ async def test_emergency_after_treatment_blocks_booking(timezone: str, number: s
     reply = await engine.evaluate(state, "I can't breathe after my treatment")
     assert state.safety_state.decision == SafetyDecision.EMERGENCY_PROTOCOL
     assert reply and number in reply
+
+
+@pytest.mark.parametrize("channel", ["voice", "sms", "test"])
+@pytest.mark.parametrize("industry", list(BusinessType))
+@pytest.mark.parametrize("enabled", [True, False])
+def test_workspace_controls_never_grant_a_disabled_capability(
+    channel: Channel, industry: BusinessType, enabled: bool
+) -> None:
+    config = product_defaults(industry).settings_for("Example", "Asia/Kolkata", industry)
+    assert config.waitlist_enabled == (industry not in SALON_TEMPLATES)
+    config.receptionist.can_book = True
+    config.scheduling.waitlist_enabled = enabled
+    config.scheduling.rescheduling_enabled = not enabled
+
+    def tools() -> frozenset[str]:
+        session = Session(
+            uuid4(), uuid4(), channel, uuid4(), config, config.receptionist.allowed_tools
+        )
+        return session.available_tools
+
+    assert ("join_waitlist" in tools()) == enabled
+    assert ("reschedule_appointment" in tools()) != enabled
+    config.receptionist.can_book = False
+    assert not tools().intersection({"join_waitlist", "book_appointment", "reschedule_appointment"})
+
+
+def test_override_precedence_and_more_restrictive_access_do_not_leak() -> None:
+    location, provider, service = uuid4(), uuid4(), uuid4()
+    rules = default_settings("Example").scheduling
+    rules.overrides = [
+        BookingOverride(scope="service", target_id=service, minimum_notice_minutes=25),
+        BookingOverride(
+            scope="location", target_id=location, minimum_notice_minutes=15, staff_only=True
+        ),
+        BookingOverride(
+            scope="provider", target_id=provider, minimum_notice_minutes=20, booking_horizon_days=8
+        ),
+    ]
+    selected = rules.for_booking(location, provider, service)
+    assert (selected.minimum_notice_minutes, selected.booking_horizon_days) == (25, 8)
+    assert any(rule.staff_only for rule in selected.overrides)
+    elsewhere = rules.for_booking(uuid4(), provider, None)
+    assert elsewhere.minimum_notice_minutes == 20
+    assert not any(rule.staff_only for rule in elsewhere.overrides)
+    assert rules.minimum_notice_minutes == 60 and rules.booking_horizon_days == 60

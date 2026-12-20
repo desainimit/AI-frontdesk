@@ -9,6 +9,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from pydantic import SecretStr
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Message
 from starlette.websockets import WebSocket
 
@@ -425,6 +426,12 @@ async def test_run_media_pipeline_mode(settings: Settings) -> None:
     context = CallContext(tenant_id, call_id, provider_call_id, uuid4())
 
     service = MagicMock()
+    # SQLAlchemy executes asynchronously but Result.all() and Session.add() are synchronous.
+    database = MagicMock(spec=AsyncSession)
+    database.execute.return_value = MagicMock()
+    database.scalars.return_value = MagicMock()
+    database.scalar.return_value = None
+    service.sessions.begin.return_value.__aenter__.return_value = database
     service.start = AsyncMock(return_value=None)
     service.finish = AsyncMock()
     service.settings = AsyncMock(return_value=default_settings("Test Clinic"))

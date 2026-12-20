@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.api.auth import router as auth_router
 from app.api.domain import router as domain_router
 from app.api.knowledge import router as knowledge_router
+from app.api.packages import router as packages_router
 from app.api.postcall import router as postcall_router
 from app.api.telephony import router as telephony_router
 from app.api.tenancy import get_context
@@ -104,6 +105,7 @@ def test_every_workspace_route_has_an_explicit_decision_for_visiting_administrat
             auth_router,
             domain_router,
             knowledge_router,
+            packages_router,
             postcall_router,
             telephony_router,
         )
@@ -112,7 +114,14 @@ def test_every_workspace_route_has_an_explicit_decision_for_visiting_administrat
         for method in route.methods or ()
     }
     # A new route is refused to visiting administrators until it is listed.
-    assert routes - set(SUPPORT_ROUTES) == {("GET", "/api/v1/users/me")}
+    # Support visits cannot inspect personal balances, issue Checkout links or modify them.
+    assert routes - set(SUPPORT_ROUTES) == {
+        ("GET", "/api/v1/users/me"),
+        ("GET", "/api/v1/settings/checkout-prices"),
+        ("GET", "/api/v1/patients/{patient_id}/packages"),
+        ("POST", "/api/v1/patients/{patient_id}/packages"),
+        ("POST", "/api/v1/patients/{patient_id}/packages/{purchase_id}/{action}"),
+    }
 
 
 def test_missing_and_malformed_credentials_never_reach_the_database(settings: Settings) -> None:

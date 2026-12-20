@@ -48,7 +48,7 @@ class AiTurn(IdentityMixin, Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Milliseconds until the first words were ready; empty when nothing was said.
     first_text_ms: Mapped[int | None] = mapped_column(Integer)
-    # On a call: from the end of the caller's words to the first sound of the reply.
+    # On a call: final transcript to estimated first answer audio, excluding fillers.
     first_audio_ms: Mapped[int | None] = mapped_column(Integer)
     # On a call: the caller spoke over this reply.
     interrupted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())

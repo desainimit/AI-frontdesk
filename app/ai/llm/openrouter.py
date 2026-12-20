@@ -72,6 +72,14 @@ def _failure(status: int) -> LLMProviderError:
     return LLMRejectedError("LLM rejected the request")
 
 
+def _stream_error(error: object) -> LLMProviderError:
+    if isinstance(error, dict):
+        code = str(cast(dict[str, Any], error).get("code", ""))
+        if code in {"401", "402", "429", "408"}:
+            return _failure(int(code))
+    return LLMUnavailableError("LLM is unavailable")
+
+
 def _system(request: ChatRequest, caching: str) -> list[dict[str, Any]]:
     """The fixed instructions, a prefix every turn shares. A model that caches only
     on request is asked to keep them."""
@@ -269,12 +277,15 @@ class OpenRouterLLMProvider:
                     if data == "[DONE]":
                         break
                     try:
-                        payload = cast(dict[str, Any], json.loads(data))
+                        parsed: object = json.loads(data)
                     except ValueError:
                         raise LLMInvalidResponseError("LLM returned no usable response") from None
                     # A generation failure can arrive inside a 200 response.
+                    if not isinstance(parsed, dict):
+                        raise LLMInvalidResponseError("Invalid stream event")
+                    payload = cast(dict[str, Any], parsed)
                     if "error" in payload:
-                        raise LLMUnavailableError("LLM is unavailable")
+                        raise _stream_error(payload["error"])
                     served_by = served_by or str(payload.get("provider") or "")[:60]
                     reported = payload.get("usage")
                     if isinstance(reported, dict):
@@ -284,7 +295,7 @@ class OpenRouterLLMProvider:
                         continue
                     choice = choices[0]
                     if "error" in choice:
-                        raise LLMUnavailableError("LLM is unavailable")
+                        raise _stream_error(choice["error"])
                     delta = cast(dict[str, Any], choice.get("delta") or {})
                     piece = delta.get("content")
                     if isinstance(piece, str) and piece:
@@ -304,10 +315,16 @@ class OpenRouterLLMProvider:
             raise LLMTimeoutError("LLM request timed out") from None
         except httpx.HTTPError:
             raise LLMUnavailableError("LLM is unavailable") from None
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            raise LLMInvalidResponseError("Invalid stream event") from None
         if finish == "content_filter":
             raise LLMBlockedError("LLM returned no usable response")
         if finish == "error":
             raise LLMUnavailableError("LLM is unavailable")
+        if (calls and finish not in {"tool_calls", "stop"}) or (
+            not calls and finish not in {"stop", "length"}
+        ):
+            raise LLMInvalidResponseError("Incomplete stream")
         tool_calls = tuple(
             ToolCall(call["id"] or f"call_{index}", call["name"], _arguments(call["arguments"]))
             for index, call in sorted(calls.items())
@@ -361,7 +378,7 @@ class OpenRouterLLMProvider:
         if self._meter is not None and isinstance(reported, dict):
             self._meter.add(_usage(cast(dict[str, Any], reported), self._profile))
         if "error" in payload or not choices or "error" in choices[0]:
-            raise LLMUnavailableError("LLM is unavailable")
+            raise _stream_error(payload.get("error") or (choices and choices[0].get("error")))
         choice = choices[0]
         finish = choice.get("finish_reason")
         if finish == "content_filter":
