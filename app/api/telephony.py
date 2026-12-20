@@ -33,7 +33,6 @@ from app.ai.llm.base import LLMProvider
 from app.ai.llm.factory import ModelSet, open_models, platform_models
 from app.ai.llm.gateway import (
     FIRST_WORDS_SECONDS,
-    HEDGE_AFTER_SECONDS,
     ModelGateway,
     TurnLimits,
     breaker_for,
@@ -830,6 +829,7 @@ async def resolve_call_providers(
             llm_connection.secret("api_key"),
             dict(llm_connection.config),
             str(llm_connection.integration_id),
+            standby_key=llm_connection.secrets.get("standby_api_key"),
             voice=True,
         )
     elif substitute is not None:
@@ -1117,10 +1117,13 @@ async def run_media(
                 llm,
                 fallback=None if models.backup is llm else models.backup,
                 breaker=breaker_for(circuit_registry(socket.app), tenant_id, models.account),
+                standby_breaker=breaker_for(
+                    circuit_registry(socket.app), tenant_id, models.account + ":standby"
+                )
+                if models.independent_backup
+                else None,
                 slot=turn_limits(socket.app).slot(tenant_id),
-                # A caller is waiting on the line: a slow start gets a second request
-                # beside it, which stands in for the retries a text reply would get.
-                hedge_after=HEDGE_AFTER_SECONDS,
+                # One primary attempt and a bounded fallback, without parallel duplicates.
                 retries=0,
                 first_words_within=FIRST_WORDS_SECONDS,
             ),
@@ -1236,7 +1239,6 @@ async def run_media(
                         "call_greeting_failed",
                         extra={"call_id": str(call_id), "error_type": error.code},
                     )
-                receptionist.warm_acknowledgements()
 
             # Greeted while the caller's audio is already being listened to, so they
             # can talk over the greeting the way they would with a person.
@@ -1246,12 +1248,20 @@ async def run_media(
                     async with asyncio.timeout(IDLE_SECONDS):
                         message = parse_message(await socket.receive_text())
                     sequence, event = account.inbound(stream, message)
+                    # Validate before ignoring a duplicate. A missing frame is a malformed event.
+                    if event == "media" and (
+                        message["media"].get("track") != "inbound"
+                        or not message["media"].get("payload")
+                    ):
+                        raise ValueError("Invalid audio event")
                     if account.provider == "telnyx":
                         if event == "media":
                             if sequence <= previous_sequence:
                                 continue
                             previous_sequence = sequence
                     elif sequence <= previous_sequence:
+                        if event in {"media", "mark", "dtmf"}:
+                            continue
                         raise ValueError("Invalid stream sequence")
                     else:
                         previous_sequence = sequence
@@ -1270,7 +1280,7 @@ async def run_media(
                         continue
                     if event == "dtmf":
                         continue
-                    if event != "media" or message["media"].get("track") != "inbound":
+                    if event != "media":
                         raise ValueError("Invalid audio event")
                     audio = decode_audio(message["media"]["payload"])
                     await pipeline.process_inbound_audio(audio)

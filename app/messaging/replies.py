@@ -23,12 +23,15 @@ from app.appointments.models import Appointment
 from app.appointments.service import AppointmentService
 from app.appointments.waitlist import WaitlistEntry, pending_offer
 from app.auth.context import ActorType, RequestContext
+from app.calendar_sync.service import CalendarService
+from app.clinic.repository import ScheduleRepository
 from app.core.database.rls import set_tenant_scope
 from app.core.database.unit_of_work import UnitOfWork
 from app.core.errors import ApplicationError
 from app.messaging.models import Conversation
 from app.notifications.models import OutboundMessage
 from app.notifications.templates import when
+from app.patients.models import Patient
 from app.settings.store import load_settings
 from app.tickets.service import open_ticket
 
@@ -83,22 +86,12 @@ def reply_choice(text: str) -> Choice | None:
 
 
 async def _reminded(
-    session: AsyncSession, tenant_id: UUID, contact: str
+    session: AsyncSession,
+    tenant_id: UUID,
+    contact: str,
+    conversation_id: UUID,
+    appointment_id: UUID | None,
 ) -> tuple[Appointment, UUID | None] | None:
-    appointment_id = await session.scalar(
-        select(OutboundMessage.appointment_id)
-        .where(
-            OutboundMessage.tenant_id == tenant_id,
-            OutboundMessage.kind == "reminder",
-            OutboundMessage.channel == "sms",
-            OutboundMessage.status == "sent",
-            OutboundMessage.recipient == contact,
-            OutboundMessage.appointment_id.is_not(None),
-            OutboundMessage.sent_at >= datetime.now(UTC) - REPLY_WINDOW,
-        )
-        .order_by(OutboundMessage.sent_at.desc())
-        .limit(1)
-    )
     if appointment_id is None:
         return None
     appointment = await session.get(Appointment, appointment_id)
@@ -112,9 +105,18 @@ async def _reminded(
         select(Conversation.patient_id).where(
             Conversation.tenant_id == tenant_id,
             Conversation.channel == "sms",
+            Conversation.id == conversation_id,
             Conversation.contact == contact,
         )
     )
+    if patient is None or not await session.scalar(
+        select(Patient.id).where(
+            Patient.tenant_id == tenant_id,
+            Patient.id == appointment.patient_id,
+            (Patient.id == patient) | (Patient.contact_patient_id == patient),
+        )
+    ):
+        return None
     return appointment, patient
 
 
@@ -125,23 +127,55 @@ async def answer_reminder_reply(
     contact: str | None,
     text: str,
     language: str,
+    calendar: CalendarService | None = None,
 ) -> str | None:
     """The server's answer to a reminder reply, or None when it is not one."""
     choice = reply_choice(text)
     if choice is None or not contact:
         return None
-    if choice == "confirm":
-        # A waitlist offer is the newer question when both are open.
-        taken = await _take_offer(sessions, tenant_id, conversation_id, contact, language)
-        if taken is not None:
-            return taken
     async with sessions.begin() as session:
         await set_tenant_scope(session, tenant_id)
-        found = await _reminded(session, tenant_id, contact)
+        # A queued, failed or expired offer cannot consume a reply meant for a reminder.
+        latest = await session.scalar(
+            select(OutboundMessage)
+            .where(
+                OutboundMessage.tenant_id == tenant_id,
+                OutboundMessage.kind.in_(("reminder", "waitlist_offer")),
+                OutboundMessage.channel == "sms",
+                OutboundMessage.status == "sent",
+                OutboundMessage.recipient == contact,
+                OutboundMessage.via
+                == select(Conversation.via)
+                .where(
+                    Conversation.tenant_id == tenant_id,
+                    Conversation.id == conversation_id,
+                    Conversation.contact == contact,
+                )
+                .scalar_subquery(),
+                OutboundMessage.sent_at >= datetime.now(UTC) - REPLY_WINDOW,
+            )
+            .order_by(OutboundMessage.sent_at.desc(), OutboundMessage.id)
+            .limit(1)
+        )
+    if latest is None:
+        return None
+    if latest.kind == "waitlist_offer":
+        if choice != "confirm":
+            return None
+        return await _take_offer(
+            sessions, tenant_id, conversation_id, contact, language, latest.dedupe_key, calendar
+        )
+    async with sessions.begin() as session:
+        await set_tenant_scope(session, tenant_id)
+        found = await _reminded(session, tenant_id, contact, conversation_id, latest.appointment_id)
         if found is None:
             return None
         appointment, patient = found
-        timezone = (await load_settings(session, tenant_id)).clinic.timezone
+        system = RequestContext(uuid4(), tenant_id, None, ActorType.SYSTEM)
+        timezone = (
+            await ScheduleRepository(session, system).timezone(appointment.provider_id)
+            or (await load_settings(session, tenant_id)).clinic.timezone
+        )
         at = when(appointment.starts_at, timezone, language)
         if choice == "confirm":
             appointment.confirmed_at = datetime.now(UTC)
@@ -178,17 +212,25 @@ async def _take_offer(
     conversation_id: UUID,
     contact: str,
     language: str,
+    message_key: str,
+    calendar: CalendarService | None,
 ) -> str | None:
     """Book a waitlist offer held for this number; None when there is none."""
     async with sessions.begin() as session:
         await set_tenant_scope(session, tenant_id)
         entry = await pending_offer(session, tenant_id, contact)
-        if entry is None or entry.offered_starts_at is None or entry.offered_provider_id is None:
+        if (
+            entry is None
+            or entry.offered_starts_at is None
+            or entry.offered_provider_id is None
+            or message_key != entry.offer_key
+        ):
             return None
         caller = await session.scalar(
             select(Conversation.patient_id).where(
                 Conversation.tenant_id == tenant_id,
                 Conversation.channel == "sms",
+                Conversation.id == conversation_id,
                 Conversation.contact == contact,
             )
         )
@@ -196,7 +238,7 @@ async def _take_offer(
             entry.id,
             entry.patient_id,
             entry.offered_provider_id,
-            entry.service_id,
+            entry.offered_service_id or entry.service_id,
             entry.offered_starts_at,
             entry.language or language,
         )
@@ -212,7 +254,7 @@ async def _take_offer(
         patient_id=caller,
     )
     try:
-        booked = await AppointmentService(UnitOfWork(sessions)).book(
+        booked = await AppointmentService(UnitOfWork(sessions), calendar).book(
             context,
             BookAppointment(
                 provider_id=provider_id,
@@ -220,32 +262,34 @@ async def _take_offer(
                 service_id=service_id,
                 starts_at=starts_at,
             ),
-            f"waitlist:{entry_id}",
+            message_key,
+            waitlist_offer=(entry_id, contact, message_key),
         )
     except ApplicationError:
         # Someone else said yes first, or the time went another way.
-        await _set_entry(sessions, tenant_id, entry_id, "waiting")
+        async with sessions.begin() as session:
+            await set_tenant_scope(session, tenant_id)
+            current = await session.get(WaitlistEntry, entry_id, with_for_update=True)
+            if (
+                current
+                and current.status == "offered"
+                and current.offered_starts_at == starts_at
+                and message_key == current.offer_key
+            ):
+                current.status = "waiting"
         return spoken(said_in, "waitlist_gone")
-    await _set_entry(sessions, tenant_id, entry_id, "booked")
     async with sessions.begin() as session:
         await set_tenant_scope(session, tenant_id)
-        timezone = (await load_settings(session, tenant_id)).clinic.timezone
+        timezone = (
+            await ScheduleRepository(session, context).timezone(provider_id)
+            or (await load_settings(session, tenant_id)).clinic.timezone
+        )
     return spoken(
         said_in,
         "waitlist_booked",
         time=when(booked.starts_at, timezone, said_in),
         reference=booked.reference,
     )
-
-
-async def _set_entry(
-    sessions: async_sessionmaker[AsyncSession], tenant_id: UUID, entry_id: UUID, status: str
-) -> None:
-    async with sessions.begin() as session:
-        await set_tenant_scope(session, tenant_id)
-        entry = await session.get(WaitlistEntry, entry_id)
-        if entry is not None:
-            entry.status = status
 
 
 # How long after the feedback text a bare 1 to 5 is taken as its answer.

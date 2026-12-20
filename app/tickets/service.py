@@ -151,17 +151,18 @@ async def open_ticket(
 
     With a `dedupe_key`, the same cause opens one ticket however often it is reported.
     """
+    # Serialize both deduplication and numbering. Two retries can otherwise both
+    # miss the same key before either holds the number lock.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"ticket-number:{tenant_id}"},
+    )
     if dedupe_key is not None:
         existing = await session.scalar(
             select(Ticket).where(Ticket.tenant_id == tenant_id, Ticket.dedupe_key == dedupe_key)
         )
         if existing is not None:
             return existing
-    # Numbers count up per clinic; the lock makes two tickets at once take turns.
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"ticket-number:{tenant_id}"},
-    )
     number = await session.scalar(
         select(func.coalesce(func.max(Ticket.number), 0) + 1).where(Ticket.tenant_id == tenant_id)
     )

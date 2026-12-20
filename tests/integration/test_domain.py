@@ -259,13 +259,17 @@ async def test_http_validation_permissions_and_cross_tenant(
         assert (await client.post("locations", json={"name": "Blocked"})).status_code == 403
 
 
-async def test_concurrent_booking_has_one_winner_and_one_audit(domain: DomainFixture) -> None:
+@pytest.mark.parametrize("contenders", [2, 6])
+async def test_concurrent_booking_has_one_winner_and_one_audit(
+    domain: DomainFixture, contenders: int
+) -> None:
     service = AppointmentService(domain.uow)
     results = await asyncio.gather(
-        *(service.book(domain.context, domain.booking()) for _ in range(2)), return_exceptions=True
+        *(service.book(domain.context, domain.booking()) for _ in range(contenders)),
+        return_exceptions=True,
     )
     assert sum(isinstance(result, AppointmentView) for result in results) == 1
-    assert sum(isinstance(result, SlotUnavailableError) for result in results) == 1
+    assert sum(isinstance(result, SlotUnavailableError) for result in results) == contenders - 1
     assert len(await service.list(domain.context, 100, 0)) == 1
     assert len(await events(domain, AuditAction.APPOINTMENT_CREATED)) == 1
 

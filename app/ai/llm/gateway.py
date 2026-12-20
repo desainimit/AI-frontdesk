@@ -23,12 +23,8 @@ from app.ai.llm.base import (
 from app.voice.circuit import CircuitBreaker, CircuitRegistry
 
 RETRIES = 2
-# On a call: a request that has not started answering this long after it was sent gets
-# a second, identical one beside it, and whichever answers first is used. A slow
-# moment at the provider then costs a second, not ten.
-HEDGE_AFTER_SECONDS = 1.8
 # On a call: no first words this long after the request, over every attempt together,
-# and the caller is told. The first attempt (both copies of it, when hedged) gets
+# and the caller is told. The first attempt gets
 # FIRST_TRY_SHARE of it and the lighter model the rest: one 8 s wait each left a
 # caller in silence for 16 s on 27 Oct. Kept here rather than as the provider's
 # timeout, which Gemini sends to Google as a deadline it may refuse when short.
@@ -63,6 +59,7 @@ class ModelGateway:
         *,
         fallback: LLMProvider | None = None,
         breaker: CircuitBreaker | None = None,
+        standby_breaker: CircuitBreaker | None = None,
         slot: asyncio.Semaphore | None = None,
         pause_seconds: float = 0.3,
         hedge_after: float | None = None,
@@ -71,6 +68,7 @@ class ModelGateway:
     ) -> None:
         self._primary = primary
         self._fallback = fallback
+        self._standby = standby_breaker
         self._breaker = breaker or CircuitBreaker(
             name="llm", failure_threshold=BREAKER_FAILURES, reset_seconds=BREAKER_RESET_SECONDS
         )
@@ -83,42 +81,50 @@ class ModelGateway:
         self.account_problem: str | None = None
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ModelEvent]:
-        if not self._breaker.allow_request():
-            raise LLMUnavailableError("LLM is unavailable")
         try:
             async with asyncio.timeout(WAIT_FOR_A_TURN_SECONDS):
                 await self._slot.acquire()
         except TimeoutError:
             raise LLMRateLimitError("Too many conversations at once") from None
         try:
-            # The same model up to three times, then the lighter one once.
-            attempts = [self._primary] * (self._retries + 1)
-            if self._fallback is not None:
-                attempts.append(self._fallback)
+            primary = self._breaker.allow_request()
+            attempts = [(self._primary, self._breaker)] * (self._retries + 1) if primary else []
+            if self._fallback is not None and (primary or self._standby):
+                attempts.append((self._fallback, self._standby or self._breaker))
+            if not attempts:
+                raise LLMUnavailableError("LLM is unavailable")
+            skip_primary = False
             started = asyncio.get_running_loop().time()
-            for number, model in enumerate(attempts):
+            for number, (model, breaker) in enumerate(attempts):
+                if skip_primary and breaker is self._breaker:
+                    continue
+                if breaker is self._standby and not breaker.allow_request():
+                    raise LLMUnavailableError("Standby unavailable")
                 spoken = False
                 try:
                     window = self._window(started, last=number == len(attempts) - 1)
                     async for event in self._attempt(model, request, window):
                         spoken = spoken or isinstance(event, TextDelta)
                         yield event
-                    self._breaker.record_success()
+                    breaker.record_success()
                     return
                 except LLMProviderError as error:
-                    if isinstance(error, LLMCredentialsError | LLMCreditsError):
+                    refused = isinstance(error, LLMCredentialsError | LLMCreditsError)
+                    if refused:
                         self.account_problem = error.code
-                        self._breaker.record_failure()
-                        raise
                     if spoken:
-                        # Part of the reply is already out; saying it again would be worse.
-                        self._breaker.record_failure()
+                        breaker.record_failure()
                         raise LLMInterruptedError("LLM stream was interrupted") from None
-                    if not error.retryable:
+                    if not refused and not error.retryable:
                         raise
-                    self._breaker.record_failure()
-                    if number == len(attempts) - 1 or not self._breaker.allow_request():
+                    breaker.record_failure()
+                    if number == len(attempts) - 1:
                         raise
+                    if refused or not breaker.allow_request():
+                        if not self._standby or not self._fallback:
+                            raise
+                        skip_primary = True
+                        continue
                     await asyncio.sleep(self._pause * 2**number * (0.5 + random.random()))
         finally:
             self._slot.release()
@@ -172,14 +178,14 @@ async def first_to_answer(
     begin: whichever produces its first event first is used, the other is dropped."""
     first = aiter(model.stream(request))
     first_event = asyncio.ensure_future(anext(first))
-    done, _ = await asyncio.wait({first_event}, timeout=hedge_after)
     racers = {first_event: first}
-    if not done:
-        second = aiter(model.stream(request))
-        racers[asyncio.ensure_future(anext(second))] = second
     winner: AsyncIterator[ModelEvent] | None = None
     event: ModelEvent | None = None
     try:
+        done, _ = await asyncio.wait({first_event}, timeout=hedge_after)
+        if not done:
+            second = aiter(model.stream(request))
+            racers[asyncio.ensure_future(anext(second))] = second
         pending = set(racers)
         error: BaseException | None = None
         while pending and winner is None:

@@ -84,6 +84,8 @@ async def test_a_visit_is_repeated_weekly_and_the_rest_cancelled_at_once(
         if row.appointment_id in repeats and row.kind == "cancellation"
     ]
     assert len({row.appointment_id for row in notices}) == 1
+    replay = await service.repeat(clinic.owner, first.id, RepeatAppointment(every_weeks=1, times=4))
+    assert replay.booked == [] and replay.skipped == [at(day, 10) for day in (9, 16, 23)]
     # The first visit stands.
     assert (await service.get(clinic.owner, first.id)).status == "booked"
     # A cancelled visit is not repeated.

@@ -150,6 +150,16 @@ class HttpProviderVerifier:
         config: Mapping[str, Any],
         secrets: Mapping[str, str],
     ) -> Verification:
+        if purpose == Purpose.LLM and secrets.get("standby_api_key"):
+            standby = await self.verify(
+                purpose,
+                provider,
+                account_identifier,
+                config,
+                {"api_key": secrets["standby_api_key"]},
+            )
+            if standby != VERIFIED:
+                return standby
         if provider == "language_router":
             if purpose not in {Purpose.STT, Purpose.TTS}:
                 return Verification("invalid", "unsupported_provider")
@@ -194,6 +204,13 @@ class HttpProviderVerifier:
                     return await telnyx_routes(
                         client, config["texml_application_id"], config["messaging_profile_id"]
                     )
+                if provider == "stripe" and purpose == Purpose.PAYMENTS:
+                    response = await client.get(
+                        "https://api.stripe.com/v1/checkout/sessions",
+                        params={"limit": 1},
+                        headers={"Authorization": f"Bearer {secrets['api_key']}"},
+                    )
+                    return _classify(response.status_code)
                 if provider == "deepgram":
                     response = await client.get(
                         "https://api.deepgram.com/v1/projects",

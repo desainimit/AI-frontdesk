@@ -227,6 +227,8 @@ class GeminiLLMProvider:
             raise LLMInvalidResponseError("LLM returned no usable response") from None
         if finish in _BLOCKED or (finish is None and not parts):
             raise LLMBlockedError("LLM returned no usable response")
+        if calls and finish != types.FinishReason.STOP:
+            raise LLMInvalidResponseError("Incomplete function call")
         if finish not in {types.FinishReason.STOP, types.FinishReason.MAX_TOKENS} or (
             not calls and not "".join(text).strip()
         ):

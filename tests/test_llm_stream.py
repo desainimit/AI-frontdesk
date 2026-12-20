@@ -10,6 +10,7 @@ from app.ai.llm.base import (
     ChatRequest,
     Completed,
     LLMCredentialsError,
+    LLMCreditsError,
     LLMInterruptedError,
     LLMInvalidResponseError,
     LLMProviderError,
@@ -260,3 +261,29 @@ async def test_gateway_stops_asking_once_the_circuit_is_open() -> None:
         await events(door.stream(REQUEST))
     # The second turn never reached the model.
     assert model.calls == 1
+
+
+@pytest.mark.parametrize("error", [LLMCredentialsError("invalid"), LLMCreditsError("empty")])
+async def test_standby_only_before_first_word_and_survives_primary_breaker(
+    error: LLMProviderError,
+) -> None:
+    primary = Flaky(10, error)
+    standby = Flaky(0, error)
+    door = ModelGateway(
+        cast(Any, primary),
+        fallback=cast(Any, standby),
+        breaker=CircuitBreaker(name="primary", failure_threshold=1, reset_seconds=60),
+        standby_breaker=CircuitBreaker(name="standby", failure_threshold=1, reset_seconds=60),
+        pause_seconds=0,
+    )
+    for _ in range(2):
+        assert (await collect(door.stream(REQUEST)))[0] == "Done."
+    assert (primary.calls, standby.calls) == (1, 2)
+    interrupted = ModelGateway(
+        cast(Any, Flaky(10, error, after_text=True)),
+        fallback=cast(Any, standby),
+        standby_breaker=CircuitBreaker(name="standby", failure_threshold=1, reset_seconds=60),
+    )
+    with pytest.raises(LLMInterruptedError):
+        await events(interrupted.stream(REQUEST))
+    assert standby.calls == 2

@@ -95,6 +95,22 @@ async def test_the_owner_sees_booking_and_attendance_rates(tenancy: TenancyFixtu
             )
         )
 
+        # These writes fall after the end of the UTC reporting period. Each call
+        # still belongs to its own start day, and a call with two writes counts once.
+        for call in calls:
+            session.add(
+                AuditEvent(
+                    tenant_id=clinic.tenant_id,
+                    actor_type=ActorType.SYSTEM.value,
+                    action=AuditAction.APPOINTMENT_RESCHEDULED.value,
+                    resource_type="appointment",
+                    resource_id=uuid4(),
+                    request_id=uuid4(),
+                    call_id=call.id,
+                    created_at=now + timedelta(days=1),
+                )
+            )
+
     database = SimpleNamespace(session_factory=clinic.sessions)
     today = now.date()
     summary = await outcome_summary(
@@ -105,6 +121,13 @@ async def test_the_owner_sees_booking_and_attendance_rates(tenancy: TenancyFixtu
     )
     assert summary.calls == 2 and summary.calls_with_booking == 1
     assert summary.booking_rate == 0.5
+    assert (
+        summary.class_seats,
+        summary.linked_visits,
+        summary.recurring_visits,
+        summary.credits_used,
+    ) == (0, 0, 0, 0)
+    assert summary.calls_with_appointment_change == 2
     assert summary.average_call_seconds is not None and 239 <= summary.average_call_seconds <= 241
     assert summary.booked_by_receptionist == 1
     assert (summary.attended, summary.no_show, summary.attended_rate) == (1, 1, 0.5)

@@ -12,6 +12,12 @@ Message logs include the carrier, channel (SMS or WhatsApp) and delivery status 
 
 Do not downgrade over Telnyx data. Preserve the migration and history when switching back to Twilio.
 
+## Telnyx trial checks
+
+On a [trial account](https://developers.telnyx.com/docs/account-setup/using-trial-account), call the assigned line from the mobile listed in Verified Numbers. Telnyx can reject other callers with [486 Busy Here D61](https://support.telnyx.com/en/articles/4409457-telnyx-sip-response-codes) before the call reaches the application.
+
+[Number search](https://developers.telnyx.com/docs/numbers/phone-numbers/number-search) requests both voice and SMS. Telnyx masks some results on trial accounts. Only complete numbers with both features and a valid price are offered for purchase. For a 503, look up the request ID in the API logs. The `telnyx_number_search_failed` event includes the exception type and, for HTTP failures, the provider status.
+
 ## Callback contract
 
 Use the public origin plus the paths below. For shared Telnyx resources, the platform checks the URLs before associating numbers and does not overwrite application or profile settings shared with other lines.

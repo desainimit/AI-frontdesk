@@ -30,6 +30,10 @@ class PostCallInput(BaseModel):
     # Appointments booked on the call; the last operation alone hid earlier ones.
     bookings: int = Field(default=0, ge=0, le=20)
 
+    failed_reply: bool = False
+    transfer_attempted: bool = False
+    unfinished_appointments: bool = False
+
     @classmethod
     def capture(cls, state: ConversationState) -> "PostCallInput":
         operation = state.appointment_operation
@@ -41,6 +45,9 @@ class PostCallInput(BaseModel):
             appointment_action=operation.action if operation else None,
             appointment_status=operation.status if operation else None,
             bookings=len(state.booked_this_call),
+            failed_reply=state.failed_replies > 0,
+            transfer_attempted=state.safety_state.transfer_attempted,
+            unfinished_appointments=bool(state.still_to_book or state.chosen_slot),
         )
 
 
@@ -53,6 +60,7 @@ class StructuredOutcome(BaseModel):
     language: str
     safety_decision: str
     appointment_action: str | None
+    appointment_status: str | None = None
     follow_up: FollowUpKind | None
 
 
@@ -113,15 +121,16 @@ def analyze_post_call(status: str, snapshot: PostCallInput | None) -> PostCallAn
     summary = ". ".join(excerpts)[:1200] or "No transcript available."
     if state.safety_decision in {"emergency_protocol", "escalate", "transfer"}:
         follow_up: FollowUpKind | None = "human_review"
-    elif call_status != "completed":
+    elif call_status != "completed" or state.failed_reply or state.transfer_attempted:
         follow_up = "human_review"
-    elif state.appointment_action and state.appointment_status != "completed":
+    elif state.unfinished_appointments or (
+        state.appointment_action and state.appointment_status != "completed"
+    ):
         follow_up = "appointment_followup"
     else:
         follow_up = None
-    if state.safety_decision == "transfer" and call_status == "completed":
-        resolution = "transferred"
-    elif follow_up is not None:
+    # A redirect request alone cannot prove that anyone answered the transfer.
+    if follow_up is not None:
         resolution = "needs_follow_up"
     elif call_status == "completed":
         resolution = "completed"
@@ -137,6 +146,7 @@ def analyze_post_call(status: str, snapshot: PostCallInput | None) -> PostCallAn
             language=state.language,
             safety_decision=state.safety_decision,
             appointment_action=state.appointment_action,
+            appointment_status=state.appointment_status,
             follow_up=follow_up,
         ),
         transcript_digest=digest,

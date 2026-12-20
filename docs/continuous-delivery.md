@@ -24,7 +24,7 @@ maintainers who can authorize releases.
 | Repository | Automatic checks |
 | --- | --- |
 | `desainimit/AI-frontdesk` | `backend-ci` runs validation, a disposable Compose smoke test and the release script tests. Validation includes PostgreSQL, Redis, two setup runs and an Alembic drift check. |
-| `desainimit/AI-Frontdesk-FE` | `frontend-ci` verifies generated types, tokens, contrast, lint, tests, type checks, the three production builds and browser suites. Configuring the backend also enables the paired test on master pushes. |
+| `desainimit/AI-Frontdesk-FE` | `frontend-ci` verifies generated types, tokens, contrast, lint, unit tests, type checks and the three production builds. The Playwright browser suites run locally on demand. |
 
 Require the PR checks that run on each PR. The paired job runs on trusted master
 pushes, manual frontend CI runs on master and again during release. It uses
@@ -161,6 +161,26 @@ In the frontend **production environment**, configure these values.
 Keep application credentials, database URLs and the server's GitHub keys on
 the host. To revoke deploy access, remove just the restricted public key
 entry and delete the corresponding environment secret.
+
+### If the runner cannot load the key
+
+For `Load key ... error in libcrypto` or `Cannot load VOXTERON_DEPLOY_KEY`,
+check the dedicated deployment key on the trusted workstation. This PowerShell
+command discards the public output and makes no network connection.
+
+```powershell
+ssh-keygen -y -P '' -f "$HOME\.ssh\voxteron_actions" > $null
+if ($LASTEXITCODE -ne 0) { throw 'Check the deployment key file and passphrase.' }
+```
+
+If the check passes, open **Frontend → Settings → Environments → production**
+and update **VOXTERON_DEPLOY_KEY** under **Environment secrets**. Use the full
+multiline contents of `voxteron_actions`, including the BEGIN and END lines.
+Keep the file private. The `.pub` file belongs on the VPS. Never upload your
+Oracle login key. Start a new **Deploy Voxteron** run on `master` when ready.
+
+If the key loads but SSH still reports `Permission denied (publickey)`, verify
+that the matching public key is on the restricted line for `ubuntu` above.
 
 ## 4. Release and verify
 

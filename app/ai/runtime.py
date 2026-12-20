@@ -41,6 +41,7 @@ async def models_for(
             connection.secret("api_key"),
             dict(connection.config),
             str(connection.integration_id),
+            standby_key=connection.secrets.get("standby_api_key"),
             voice=voice,
         )
     if substitute is not None:
@@ -77,6 +78,9 @@ class AssistantRuntime:
                 models.reply,
                 fallback=None if models.backup is models.reply else models.backup,
                 breaker=breaker_for(self.circuits, tenant_id, models.account),
+                standby_breaker=breaker_for(self.circuits, tenant_id, models.account + ":standby")
+                if models.independent_backup
+                else None,
                 slot=self.limits.slot(tenant_id),
             ),
             registry,
@@ -91,6 +95,7 @@ class AssistantRuntime:
             ),
             identity,
             meter=models.meter,
+            text_summarizer=models.quick,
             lookup=partial(quick_lookup, self.sessions),
         )
 

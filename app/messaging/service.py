@@ -24,6 +24,7 @@ from app.ai.usage import record_turn
 from app.ai.wording import spoken
 from app.auth.context import ActorType, RequestContext
 from app.auth.policies import Permission, require_permission
+from app.calendar_sync.service import CalendarService
 from app.conversation.manager import ConversationStateManager
 from app.conversation.state import ConversationState, SafetyDecision
 from app.core.database.rls import set_tenant_scope, verify_runtime_role
@@ -262,24 +263,35 @@ class TextAssistant:
         handoff: Handoff | None = None
         done: Done | None = None
         try:
-            ConversationStateManager.process_caller_utterance(state, said)
-            # "1" or "2" after a reminder is answered by the server, not the model.
-            # A rating after the after-visit text first: it is the newer question.
-            answered = await answer_feedback_reply(
-                self._sessions,
-                tenant_id,
-                conversation_id,
-                session.contact,
-                said,
-                state.language,
-            ) or await answer_reminder_reply(
-                self._sessions,
-                tenant_id,
-                conversation_id,
-                session.contact,
-                said,
-                state.language,
+            # Capture the live question before the utterance resolves or clears it.
+            operation = state.appointment_operation
+            in_dialogue = (
+                state.awaiting_confirmation
+                or (operation is not None and operation.status in {"proposed", "executing"})
+                or state.identity_state.pending_name is not None
+                or state.safety_state.transfer_offered
             )
+            ConversationStateManager.process_caller_utterance(state, said)
+            answered = None
+            if not in_dialogue:
+                # "1" or "2" after a reminder is answered by the server, not the model.
+                # A rating after the after-visit text first: it is the newer question.
+                answered = await answer_feedback_reply(
+                    self._sessions,
+                    tenant_id,
+                    conversation_id,
+                    session.contact,
+                    said,
+                    state.language,
+                ) or await answer_reminder_reply(
+                    self._sessions,
+                    tenant_id,
+                    conversation_id,
+                    session.contact,
+                    said,
+                    state.language,
+                    CalendarService(self._sessions, self._runtime.settings),
+                )
             if answered is not None:
                 reply.append(answered)
             else:

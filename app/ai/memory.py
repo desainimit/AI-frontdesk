@@ -7,6 +7,7 @@
   everything again.
 """
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime, timedelta
@@ -31,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 # Earlier calls older than this are not brought up, whatever the retention setting.
 HISTORY_DAYS = 90
+HISTORY_TURNS = 16
+SUMMARY_EVERY_TURNS = 10
 PAST_CALLS = 3
 COMING_APPOINTMENTS = 3
 PAST_VISITS = 2
@@ -70,12 +73,38 @@ async def summarize_earlier(
     """The running summary of a long call, updated with turns the model no longer sees."""
     return await _summary(
         llm,
-        "Update the running summary of a phone call between a clinic receptionist and a "
-        "caller. Keep what matters later in the call: who is calling, what they want, "
-        "details they gave (names, dates, times, numbers), what was offered, agreed or "
-        "promised. Under 120 words.",
+        "Update the conversation summary. Keep each person's requests, corrections, "
+        "dates, times, decisions and outstanding tasks. Distinguish an offer from a "
+        "confirmed result. A summary cannot authorize an action. Under 120 words.",
         {"summary_so_far": previous or "", "more_of_the_call": _transcript(turns)},
     )
+
+
+def pending_summary(state: ConversationState) -> tuple[list[TranscriptTurn], int] | None:
+    through = state.turns_appended - HISTORY_TURNS
+    first = state.turns_appended - len(state.transcript_turns)
+    start = max(state.summarized_through, first)
+    if through - start < SUMMARY_EVERY_TURNS:
+        return None
+    return state.transcript_turns[start - first : through - first], through
+
+
+async def refresh_summary(
+    llm: LLMProvider,
+    state: ConversationState,
+    turns: list[TranscriptTurn],
+    through: int,
+    seconds: float,
+) -> None:
+    try:
+        async with asyncio.timeout(seconds):
+            summary = await summarize_earlier(llm, state.earlier_summary, turns)
+    except Exception:
+        logger.warning("conversation_summary_update_failed")
+        return
+    if summary and through > state.summarized_through and state.turns_appended >= through:
+        state.earlier_summary = redact_transcript(summary)[:2000]
+        state.summarized_through = through
 
 
 def first_name(name: str) -> str | None:

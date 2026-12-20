@@ -11,6 +11,7 @@ import pytest
 
 from app.ai.engine import Engine
 from app.ai.prompts import prompt_parts
+from app.ai.session import Channel, Session
 from app.ai.tools.registry import Tool, ToolRegistry
 from app.conversation.manager import ConversationStateManager
 from app.knowledge import repository as repository_module
@@ -28,18 +29,16 @@ from app.knowledge.schemas import KnowledgeQuery
 from app.settings.defaults import default_settings
 
 
-def session_with(knowledge: ClinicKnowledge | None, channel: str = "voice") -> Any:
-    session = MagicMock(
-        configuration=default_settings("Lotus Clinic"),
-        channel=channel,
-        contact=None,
-        line=None,
+def session_with(knowledge: ClinicKnowledge | None, channel: Channel = "voice") -> Session:
+    return Session(
         tenant_id=uuid4(),
+        conversation_id=uuid4(),
+        request_id=uuid4(),
+        channel=channel,
+        configuration=default_settings("Lotus Clinic"),
         allowed_tools=frozenset({"get_knowledge", "list_services"}),
+        knowledge=knowledge,
     )
-    session.directory = None
-    session.knowledge = knowledge
-    return session
 
 
 def state() -> Any:

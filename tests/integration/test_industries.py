@@ -173,3 +173,52 @@ async def test_salon_workspace_service_and_booking_lifecycle(
             context, booked.id, CancelAppointment(expected_version=2)
         )
         assert cancelled.status == "cancelled"
+
+
+async def test_industry_template_settings_are_copied_once_and_cannot_cross_industries(
+    tenancy: TenancyFixture,
+) -> None:
+    admin = await IdentityHarness(tenancy).admin()
+    app = application(tenancy)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test/api/v1/", headers=admin.headers
+        ) as client,
+    ):
+        endpoint = "platform/templates"
+        name = f"Studio {uuid4().hex}"
+        created = await client.post(endpoint, json={"name": name, "business_type": "hair_salon"})
+        assert created.status_code == 201, created.text
+        template = created.json()
+        identity, defaults = template["id"], template["defaults"]
+        assert defaults["business_type"] == template["business_type"] == "hair_salon"
+        defaults["scheduling"].update(
+            waitlist_enabled=True, offer_minutes=50, linked_bookings_enabled=True
+        )
+        update = {"name": name, "defaults": defaults}
+        assert (await client.put(f"{endpoint}/{identity}", json=update)).status_code == 200
+        payload = {
+            "name": "Studio",
+            "timezone": "Australia/Sydney",
+            "template_id": identity,
+            "send_invitation": False,
+            "owner": {"email": f"{uuid4()}@example.test", "display_name": "Owner"},
+        }
+        key = {"Idempotency-Key": str(uuid4())}
+        mismatch = await client.post(
+            "platform/workspaces", json={**payload, "business_type": "med_spa"}, headers=key
+        )
+        assert mismatch.status_code == 422
+        saved = await client.post(
+            "platform/workspaces", json={**payload, "business_type": "hair_salon"}, headers=key
+        )
+        assert saved.status_code == 201, saved.text
+        defaults["scheduling"].update(waitlist_enabled=False, offer_minutes=15)
+        assert (await client.put(f"{endpoint}/{identity}", json=update)).status_code == 200
+        await open_workspace(
+            client, UUID(saved.json()["workspace"]["id"]), "Verify template isolation"
+        )
+        rules = (await client.get("settings")).json()["settings"]["scheduling"]
+        assert rules["waitlist_enabled"] and rules["offer_minutes"] == 50
+        assert rules["linked_bookings_enabled"]

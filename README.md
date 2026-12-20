@@ -97,7 +97,9 @@ uv run pytest
 
 Integration tests are skipped unless `RUN_INTEGRATION=true` (PostgreSQL and Redis) or
 `RUN_POSTGRES_INTEGRATION=true` (PostgreSQL only). They create tenants, so point them
-at a disposable database, never a development one.
+at a fresh disposable database, never a development one. Run `python -m app.setup` there first.
+The worker-health checks read queues across all tenants. Reusing a database after
+another run can leave overdue test mail or unanswered messages in those counts.
 
 ## More
 

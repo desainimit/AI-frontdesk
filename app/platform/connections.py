@@ -289,7 +289,11 @@ def platform_values(
                 )
         elif row.provider in {"gemini", "openrouter"}:
             # Every job's model and the text model's thinking level.
-            values.update(llm_provider=row.provider, llm_config=dict(config))
+            values.update(
+                llm_provider=row.provider,
+                llm_config=dict(config),
+                llm_standby_key=SecretStr(secrets.get("standby_api_key", "")),
+            )
             values[f"{row.provider}_api_key"] = SecretStr(secrets["api_key"])
         elif row.provider == "smtp":
             values.update(

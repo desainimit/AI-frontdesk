@@ -37,7 +37,8 @@ class TenantIntegration(TenantRecord):
             use_alter=True,
         ),
         CheckConstraint(
-            "purpose IN ('telephony', 'stt', 'tts', 'llm', 'embeddings')", name="purpose_allowed"
+            "purpose IN ('telephony', 'stt', 'tts', 'llm', 'embeddings', 'payments')",
+            name="purpose_allowed",
         ),
         CheckConstraint(
             "(slot = 'primary' AND provider <> 'telnyx') OR "

@@ -3,6 +3,7 @@
 import base64
 import time
 from dataclasses import replace
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs
 from uuid import uuid4
 from xml.etree.ElementTree import fromstring
@@ -10,8 +11,11 @@ from xml.etree.ElementTree import fromstring
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from app.api.platform import get_platform_context
+from app.api.tenancy import get_database
 from app.calls.service import CallContext
 from app.core.settings import Settings
 from app.integrations.catalog import (
@@ -22,6 +26,7 @@ from app.integrations.catalog import (
     validate_secrets,
 )
 from app.integrations.verifiers import HttpProviderVerifier
+from app.main import create_app
 from app.platform.phones import (
     BuyNumber,
     NumberNotOwnedError,
@@ -29,9 +34,11 @@ from app.platform.phones import (
     NumberPriceChangedError,
     PlatformPhoneService,
 )
+from app.platform.policies import PlatformContext, PlatformRole
 from app.safety.transfer import hang_up, transfer_call
 from app.voice.telnyx import TelnyxCredentials
 from app.voice.usage import PhoneUse, SpeechMeter, text_row, usage_rows
+from tests.fakes import FakeDependency
 
 KEY = Ed25519PrivateKey.generate()
 PUBLIC = base64.b64encode(KEY.public_key().public_bytes_raw()).decode()
@@ -173,6 +180,48 @@ def test_usage_never_prices_telnyx_as_twilio() -> None:
     assert row.source == "provider" and row.cost == 0.01 and row.check_after is None
 
 
+def test_telnyx_spain_number_search(settings: Settings, capsys: pytest.CaptureFixture[str]) -> None:
+    responses = iter(
+        [
+            httpx.Response(200, json={"data": [{"phone_number": "+3491xxxxxxx"}]}),
+            httpx.Response(403, json={"errors": [{"detail": "private provider details"}]}),
+        ]
+    )
+
+    def search(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.path == "/v2/available_phone_numbers"
+        params = request.url.params
+        assert params["filter[country_code]"] == "ES"
+        assert params["filter[limit]"] == "20"
+        assert "filter[phone_number][contains]" not in params
+        assert params.get_list("filter[features][]") == ["voice", "sms"]
+        assert "filter[best_effort]" not in params
+        return next(responses)
+
+    app = create_app(
+        telnyx_settings(settings),
+        database_factory=lambda _: FakeDependency(),
+        redis_factory=lambda _: FakeDependency(),
+    )
+    app.dependency_overrides[get_database] = lambda: MagicMock(spec=["session_factory"])
+    app.dependency_overrides[get_platform_context] = lambda: PlatformContext(
+        uuid4(), uuid4(), uuid4(), PlatformRole.SUPER_ADMIN
+    )
+    app.state.provider_transport = httpx.MockTransport(search)
+    path = "/api/v1/platform/phone-numbers/available?country=ES&provider=telnyx"
+    with TestClient(app) as client:
+        result = client.get(path)
+        assert result.status_code == 200
+        assert result.json() == []
+        failure = client.get(path)
+        assert failure.status_code == 503
+        assert failure.json()["error"]["code"] == "phone_service_unavailable"
+        logs = capsys.readouterr().out
+        assert "telnyx_number_search_failed" in logs and '"status_code": 403' in logs
+        assert "private provider details" not in logs + failure.text
+        assert API_KEY not in logs + failure.text
+
+
 async def test_inventory_order_and_callbacks(settings: Settings) -> None:
     settings = telnyx_settings(settings)
     ordered: list[str] = []
@@ -182,6 +231,9 @@ async def test_inventory_order_and_callbacks(settings: Settings) -> None:
         assert request.headers["authorization"] == "Bearer " + API_KEY
         path = request.url.path
         if path == "/v2/available_phone_numbers":
+            assert request.url.params.get_list("filter[features][]") == ["voice", "sms"]
+            assert request.url.params["filter[best_effort]"] == "false"
+            assert request.url.params["filter[phone_number][contains]"] == LINE[1:]
             return httpx.Response(
                 200,
                 json={
@@ -242,8 +294,6 @@ async def test_inventory_order_and_callbacks(settings: Settings) -> None:
         assert path == f"/v2/texml/Accounts/{ACCOUNT}/Calls"
         return httpx.Response(200, json={"calls": []})
 
-    from unittest.mock import MagicMock
-
     transport = httpx.MockTransport(answer)
     verifier = HttpProviderVerifier(3, transport)
     result = await verifier.verify(
@@ -258,10 +308,6 @@ async def test_inventory_order_and_callbacks(settings: Settings) -> None:
     phones = PlatformPhoneService(MagicMock(), settings, transport)
     assert (await phones.prove(LINE, "telnyx")).sid == "123"
     assert await phones.point_webhooks("123", "telnyx")
-    from unittest.mock import patch
-
-    from app.platform.policies import PlatformContext
-
     quote = BuyNumber(
         provider="telnyx",
         tenant_id=uuid4(),

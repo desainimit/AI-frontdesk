@@ -16,6 +16,8 @@ _FRONT_DESK = (
     Permission.PATIENT_WRITE,
     Permission.APPOINTMENT_READ,
     Permission.APPOINTMENT_WRITE,
+    Permission.PACKAGE_SELL,
+    Permission.PACKAGE_REDEEM,
     Permission.CALL_READ,
     Permission.FOLLOW_UP_MANAGE,
     Permission.KNOWLEDGE_READ,
@@ -53,6 +55,10 @@ def prerequisites(key: str) -> frozenset[str]:
     )
     if action != "read" and read in known:
         required.add(read)
+    if module == "package":
+        required.add(Permission.PATIENT_READ.value)
+        if key == Permission.PACKAGE_REDEEM:
+            required.update({Permission.APPOINTMENT_READ.value, Permission.APPOINTMENT_WRITE.value})
     return frozenset(required)
 
 
@@ -67,6 +73,8 @@ _LABELS = {
     Permission.PATIENT_WRITE: "Add and edit patients",
     Permission.APPOINTMENT_READ: "View appointments",
     Permission.APPOINTMENT_WRITE: "Book, change and cancel appointments",
+    Permission.PACKAGE_SELL: "Sell packages, memberships and deposits",
+    Permission.PACKAGE_REDEEM: "Redeem and restore visit credits",
     Permission.CALL_READ: "View calls and transcripts",
     Permission.FOLLOW_UP_MANAGE: "Work on tickets and reply to messages",
     Permission.KNOWLEDGE_READ: "View knowledge",
@@ -90,6 +98,7 @@ _GROUPS = {
     "directory": "Schedule",
     "patient": "Schedule",
     "appointment": "Schedule",
+    "package": "Schedule",
     "call": "Conversations",
     "follow_up": "Conversations",
     "knowledge": "AI receptionist",

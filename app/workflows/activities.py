@@ -141,7 +141,15 @@ class WorkflowActivities:
                 .returning(PostCallReport.id)
             )
             if inserted is not None and analysis.outcome.follow_up is not None:
-                # One ticket per call: the receptionist may already have opened it.
+                # Reuse the live handoff key, retaining separate tickets for distinct causes.
+                reason = "follow-up"
+                if snapshot:
+                    if snapshot.safety_decision == "emergency_protocol":
+                        reason = "emergency"
+                    elif snapshot.transfer_attempted:
+                        reason = "requested"
+                    elif snapshot.failed_reply:
+                        reason = "unavailable"
                 await open_ticket(
                     session,
                     tenant_id,
@@ -149,7 +157,12 @@ class WorkflowActivities:
                     subject=FOLLOW_UPS[analysis.outcome.follow_up],
                     description=summary,
                     call_id=call_id,
-                    dedupe_key=f"call:{call_id}:follow-up",
+                    priority="urgent"
+                    if reason == "emergency"
+                    else "normal"
+                    if reason == "follow-up"
+                    else "high",
+                    dedupe_key=f"call:{call_id}:{reason}",
                 )
             if inserted is not None and caller and was_missed(snapshot):
                 await follow_up_missed_call(session, tenant_id, call_id, caller, line, ended_at)

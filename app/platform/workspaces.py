@@ -204,10 +204,6 @@ class WorkspaceService:
         if command.business_type == BusinessType.CLINIC:
             # Keep retries compatible with keys issued before industries were introduced.
             payload.pop("business_type")
-        elif command.template_id is not None:
-            raise ValidationFailedError(
-                [("template_id", "Use the template for this business type.")]
-            )
         salon = SALON_TEMPLATES.get(command.business_type)
         request_digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         warnings: list[Warning] = []
@@ -254,11 +250,20 @@ class WorkspaceService:
                 await set_tenant_scope(session, tenant.id)
                 return CreatedWorkspace(workspace=await self._view(session, tenant), warnings=[])
 
-            defaults = (
-                await template_defaults(session, command.template_id)
-                if command.business_type == BusinessType.CLINIC
-                else product_defaults(command.business_type)
-            )
+            try:
+                defaults = (
+                    await template_defaults(session, command.template_id)
+                    if command.template_id or command.business_type == BusinessType.CLINIC
+                    else product_defaults(command.business_type)
+                )
+            except NotFoundError:
+                raise ValidationFailedError(
+                    [("template_id", "Select an existing template.")]
+                ) from None
+            if defaults.business_type != command.business_type:
+                raise ValidationFailedError(
+                    [("template_id", "Select a template for this business type.")]
+                )
             tenant_id, owner_id, location_id = uuid4(), uuid4(), uuid4()
             await set_tenant_scope(session, tenant_id)
             # Managing the clinic works at once; calls start when it goes live.
@@ -287,7 +292,9 @@ class WorkspaceService:
                         name=item.name,
                         duration_minutes=item.minutes,
                         description=item.description,
-                        category=salon.services[index][0] if salon else "",
+                        category=salon.services[index][0]
+                        if salon and not command.template_id
+                        else "",
                         is_active=salon is None,
                     )
                     for index, item in enumerate(defaults.services)

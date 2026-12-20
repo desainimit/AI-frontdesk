@@ -26,6 +26,7 @@ from app.ai.llm.base import (
     LLMBlockedError,
     LLMInterruptedError,
     LLMInvalidResponseError,
+    LLMProvider,
     LLMProviderError,
     ModelEvent,
     TextDelta,
@@ -36,14 +37,14 @@ from app.ai.llm.base import (
     UsageMeter,
     UserTurn,
 )
-from app.ai.memory import CallerHistory, records_trusted
+from app.ai.memory import CallerHistory, pending_summary, records_trusted, refresh_summary
 from app.ai.prompts import history, language_name, prompt_parts
 from app.ai.sentences import SentenceSplitter
 from app.ai.session import AssistantAuthorizationError, Session
 from app.ai.tools.appointments import AppointmentFlow
 from app.ai.tools.registry import ToolRegistry, ToolValidationError
 from app.ai.wording import spoken
-from app.conversation.confirmation import confirmation_answer
+from app.conversation.confirmation import confirmation_answer, plain_answer
 from app.conversation.language import CHECK_WORDS, reply_fits
 from app.conversation.manager import ConversationStateManager
 from app.conversation.promises import claims_a_booking, promises_a_lookup, settles_a_time
@@ -55,11 +56,14 @@ from app.safety import handover
 from app.safety.engine import SafetyEngine
 from app.safety.handover_messages import handover_message
 from app.safety.numbers import emergency_lines
+from app.safety.rules import deterministic_rule
 
 logger = logging.getLogger(__name__)
 
 # Their results concern who the person is; they are not repeated in later turns.
-UNREMEMBERED_TOOLS = frozenset({"identify_patient", "confirm_identity", "register_patient"})
+UNREMEMBERED_TOOLS = frozenset(
+    {"identify_patient", "confirm_identity", "register_patient", "check_availability"}
+)
 MAX_STEPS = 4
 MAX_TOOL_CALLS = 6
 TURN_SECONDS = 25.0
@@ -204,6 +208,42 @@ class LanguageGate:
         return ready
 
 
+# Narrow, whole-utterance matches only. Complex requests still need the conversation engine.
+_CONTACT = re.compile(
+    r"(?:(?:what(?:'s| is)|tell me|give me|can i have) )?(?:the |your )?"
+    r"(?:(?:clinic|business|salon|spa|office)(?:'s)? )?"
+    r"(?P<field>address|phone number|email(?: address)?|website|location)"
+    r"(?: please)?"
+)
+_ADDRESS = re.compile(
+    r"where are you(?: located)?|where is (?:your|the) (?:clinic|salon|spa|office)|"
+    r"(?:aapka |(?:clinic|salon) ka )?(?:address|pata) (?:kya hai|bataiye)|"
+    r"(?:आपका |क्लिनिक का )?(?:पता|एड्रेस) क्या है|(?:ક્લિનિકનું |તમારું )?સરનામું શું છે|"
+    r"¿?cuál es (?:su|la) dirección|quelle est votre adresse|wie lautet ihre adresse|"
+    r"qual é o (?:seu )?endereço"
+)
+
+
+def public_contact(session: Session, words: str) -> str | None:
+    text = " ".join(words.casefold().split()).rstrip(" ?.।!")
+    match = _CONTACT.fullmatch(text)
+    if not match and not _ADDRESS.fullmatch(text):
+        return None
+    field = match["field"] if match else "address"
+    clinic = session.configuration.clinic
+    if field in {"address", "location"}:
+        if (session.directory or {}).get("locations"):
+            return None
+        value = clinic.address
+    elif field == "phone number":
+        value = clinic.phone
+    elif field.startswith("email"):
+        value = clinic.email
+    else:
+        value = clinic.website
+    return value.strip() or None
+
+
 def _reminder(state: ConversationState, completed: Completed) -> str | None:
     """A server note for the model when its reply left something undone, or None."""
     text = completed.turn.text
@@ -308,11 +348,13 @@ class Engine:
         *,
         meter: UsageMeter | None = None,
         lookup: KnowledgeLookup | None = None,
+        text_summarizer: LLMProvider | None = None,
     ) -> None:
         self.model = model
         # Clinic documents sharing the person's words, read before each reply when the
         # clinic's documents are too long for the instructions.
         self.lookup = lookup
+        self.text_summarizer = text_summarizer
         self.registry = registry
         self.flow = flow
         self.safety = safety
@@ -367,38 +409,20 @@ class Engine:
                 return Handoff("requested")
             return None
 
-        try:
+        async def direct_reply() -> AsyncIterator[Event]:
             session.validate_binding(state)
             if not utterance.strip() or len(utterance) > 4000:
                 raise ToolValidationError("Invalid utterance size")
-            words = redact_verification_secrets(utterance)
-            answer = await self._answer(state, words)
-            clinic = session.configuration.clinic
-            self.safety.lines = emergency_lines(clinic.phone, clinic.timezone)
-            if self.safety.ask_first:
-                # On a call: who can take it right now (opening hours, on-call lines).
-                self.safety.transfer_available = bool(
-                    handover.targets_now(session.configuration, state)
-                )
-                # 0. The answer to "shall I put you through?".
-                if handover.pending(state):
-                    agreed = handover.consent(words, answer)
-                    if agreed is True:
-                        handover.agree(state, can_transfer=self.safety.transfer_available)
-                        yield say(self._handoff_line(state))
-                        yield Handoff("requested")
-                        yield done("handoff")
-                        return
-                    if agreed is False:
-                        handover.withdraw(state)
-                        if not _says_more_than_no(words):
-                            yield say(handover_message(state.language, "declined"))
-                            yield done("answered")
-                            return
-                        # "No, can you transfer the call?": the no is to the offer; what
-                        # they ask next goes to the model below.
-                elif state.safety_state.transfer_offered:
-                    handover.withdraw(state)
+            transfer = self._transfer_answer(session, state, words)
+            if transfer is True:
+                yield say(self._handoff_line(state))
+                yield Handoff("requested")
+                yield done("handoff")
+                return
+            if transfer is False:
+                yield say(handover_message(state.language, "declined"))
+                yield done("answered")
+                return
             # 1. The instant safety rules. They need no model and nothing outranks them.
             fixed = await self.safety.evaluate(state, words, semantic=False)
             if fixed is not None:
@@ -413,15 +437,41 @@ class Engine:
             # 2. Who they are, and what is known about them.
             await self._know_the_caller(session, state)
             # 3. What the server answers itself: a code, or yes/no to its own question.
+            answer = await self._answer(state, words)
             direct = await self.flow.before_turn(session, state, utterance, answer)
             if direct is not None:
+                state.failed_replies = 0
                 tools.append(direct.tool)
                 yield say(direct.response)
+                if direct.needs_staff:
+                    yield Handoff("unavailable")
+                    yield done("handoff")
+                    return
                 yield done("confirmation")
                 return
+            if contact := public_contact(session, words):
+                state.failed_replies = 0
+                handover.withdraw(state)
+                yield say(contact)
+                yield done("answered")
+                return
+
+        words = redact_verification_secrets(utterance)
+        try:
+            async for event in direct_reply():
+                yield event
+                if isinstance(event, Done):
+                    return
             # 4. The model, with its own reading of the risk running beside it.
             if self.safety.classifier is not None:
                 semantic = asyncio.create_task(self.safety.semantic_check(state, words))
+            if (
+                session.channel == "sms"
+                and self.text_summarizer
+                and (pending := pending_summary(state))
+            ):
+                # Finish inside the message lease, before persistence and meter collection.
+                await refresh_summary(self.text_summarizer, state, *pending, 2.0)
             turns: list[Turn] = history(state, words)
             specs = self.registry.specs(session)
             system, context = prompt_parts(session, state, await self._documents(session, words))
@@ -430,6 +480,34 @@ class Engine:
             conversation = str(session.conversation_id)
             reminded = False
             relanguaged = False
+            executed: list[tuple[ToolCall, dict[str, Any]]] = []
+
+            listed: list[dict[str, Any]] = []
+
+            def deliver(line: str) -> str:
+                line = without_greeting(state, said, line)
+                # A corrective tool round is too late once a false success has been spoken.
+                # A prior lookup or write never authorizes a new success claim.
+                # Actual writes and their confirmation lines bypass model delivery.
+                if claims_a_booking(line):
+                    # Restate only verified details of a visit just retrieved. Never
+                    # repeat a model-supplied beneficiary or claim a second write.
+                    matches = [
+                        row
+                        for row in listed
+                        if row.get("when") and row["when"].casefold() in line.casefold()
+                    ]
+                    if len(matches) == 1:
+                        return ", ".join(
+                            str(matches[0][key])
+                            for key in ("for", "doctor", "when")
+                            if matches[0].get(key)
+                        )
+                    return ""
+                if settles_a_time(line, state.active_flow_state.offered_slots):
+                    return ""
+                return line
+
             while steps < MAX_STEPS:
                 if perf_counter() - started > TURN_SECONDS:
                     raise TimeoutError
@@ -457,13 +535,13 @@ class Engine:
                                 yield done("safety")
                                 return
                             for line in gate.feed(sentence):
-                                line = without_greeting(state, said, line)
+                                line = deliver(line)
                                 if line:
                                     yield say(line)
                         if gate.wrong:
                             break
                 except LLMInvalidResponseError:
-                    if not reminded:
+                    if not reminded or not said:
                         raise
                     # Reminded of a lookup, it had nothing to look up: what it
                     # already said stands.
@@ -487,7 +565,7 @@ class Engine:
                         return
                     ready = gate.finish(splitter.finish(cut_off=completed.finish == "length"))
                     for line in ready:
-                        line = without_greeting(state, said, line)
+                        line = deliver(line)
                         if line:
                             yield say(line)
                 if gate.wrong or completed is None:
@@ -506,6 +584,8 @@ class Engine:
                     turns += [completed.turn, UserTurn(note)]
                     continue
                 if not calls:
+                    if not said:
+                        raise LLMInvalidResponseError("No deliverable reply")
                     yield done("answered")
                     return
                 if len(tools) + len(calls) > MAX_TOOL_CALLS:
@@ -517,9 +597,33 @@ class Engine:
                 # Asha" comes as register_patient and book_appointment together).
                 ordered = [call for call in calls if call.name not in MUTATION_TOOLS] + proposals
                 for call in ordered:
+                    duplicate = next(
+                        (
+                            output
+                            for previous, output in executed
+                            if previous.name == call.name and previous.arguments == call.arguments
+                        ),
+                        None,
+                    )
+                    if duplicate is not None:
+                        turns.append(ToolResult(call.id, call.name, duplicate))
+                        continue
                     yield Working(call.name, call.arguments or {})
                     result, ok = await self._execute(session, state, call, len(proposals))
                     tools.append(call.name)
+                    if call.name == "list_my_appointments":
+                        visits: list[dict[str, Any]] = result.get("items") or []
+                        listed = [row for row in visits if ok and row.get("status") == "booked"]
+                    if ok and call.name in {
+                        "create_ticket",
+                        "join_waitlist",
+                        "change_patient_name",
+                        "get_knowledge",
+                        "list_services",
+                        "list_locations",
+                        "list_providers",
+                    }:
+                        executed.append((call, result))
                     ConversationStateManager.record_tool_call(state, call.name)
                     if call.name not in UNREMEMBERED_TOOLS:
                         state.record_lookup(call.name, result)
@@ -544,7 +648,12 @@ class Engine:
                         yield say(offered)
                         yield done("answered")
                         return
-                    if call.name == "get_knowledge" and result.get("status") == "not_found":
+                    if (
+                        call.name == "get_knowledge"
+                        and result.get("status") == "not_found"
+                        and len(calls) == 1
+                        and not said
+                    ):
                         configured = session.configuration
                         yield say(
                             configured.receptionist.unknown_answer_in(
@@ -602,11 +711,36 @@ class Engine:
             if semantic is not None and not semantic.done():
                 semantic.cancel()
 
+    def _transfer_answer(
+        self, session: Session, state: ConversationState, words: str
+    ) -> bool | None:
+        clinic = session.configuration.clinic
+        self.safety.lines = emergency_lines(clinic.phone, clinic.timezone)
+        if not self.safety.ask_first:
+            return None
+        self.safety.transfer_available = bool(handover.targets_now(session.configuration, state))
+        if not handover.pending(state):
+            handover.withdraw(state)
+            return None
+        rule = deterministic_rule(words, state.safety_state.context_hint)
+        if rule.decision == SafetyDecision.EMERGENCY_PROTOCOL:
+            handover.withdraw(state)
+            return None
+        agreed = handover.consent(words, confirmation_answer(words))
+        if agreed is True:
+            handover.agree(state, can_transfer=self.safety.transfer_available)
+            return True
+        if agreed is False:
+            handover.withdraw(state)
+            if not _says_more_than_no(words):
+                return False
+        return None
+
     async def _documents(self, session: Session, words: str) -> list[dict[str, str]]:
         knowledge = session.knowledge
         if self.lookup is None or not isinstance(knowledge, ClinicKnowledge):
             return []
-        if not knowledge.searched:
+        if not knowledge.searched or plain_answer(words):
             return []
         try:
             async with asyncio.timeout(LOOKUP_SECONDS):
@@ -674,7 +808,7 @@ class Engine:
             return None
         answer = confirmation_answer(words, state.language)
         source = "rules"
-        if answer is None and self.consent is not None:
+        if answer is None and self.consent is not None and not any(c.isdigit() for c in words):
             answer = await self.consent.read(state.last_agent_response or "", words)
             source = "model"
         logger.info(

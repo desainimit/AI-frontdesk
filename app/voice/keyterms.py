@@ -156,7 +156,13 @@ async def clinic_directory(
         async with sessions.begin() as session:
             await set_tenant_scope(session, tenant_id)
             providers = await session.execute(
-                select(Provider.id, Provider.display_name, Provider.specialty, Location.name)
+                select(
+                    Provider.id,
+                    Provider.display_name,
+                    Provider.specialty,
+                    Location.name,
+                    Location.id,
+                )
                 .join(
                     Location,
                     (Location.tenant_id == Provider.tenant_id)
@@ -180,6 +186,22 @@ async def clinic_directory(
             # Where each doctor works, when there is more than one place: the caller
             # hears it with the times, without a lookup of its own.
             several = len(locations) > 1
+            overrides = {rule.target_id: rule for rule in configuration.scheduling.overrides}
+
+            def guidance(*targets: UUID) -> dict[str, Any]:
+                details: dict[str, Any] = {}
+                for target in targets:
+                    rule = overrides.get(target)
+                    if not rule:
+                        continue
+                    if rule.staff_only:
+                        details["staff_booking_only"] = True
+                    if rule.booking_question:
+                        details["booking_question"] = rule.booking_question
+                    if rule.class_capacity:
+                        details["shared_class"] = True
+                return details
+
             return ClinicDirectory(
                 configuration.clinic.name,
                 [
@@ -187,6 +209,7 @@ async def clinic_directory(
                         "id": str(row[0]),
                         "name": row[1],
                         "specialty": row[2] or "",
+                        **guidance(row[4], row[0]),
                         **({"location": row[3]} if several else {}),
                     }
                     for row in providers
@@ -197,6 +220,7 @@ async def clinic_directory(
                         "name": row.name,
                         "minutes": row.duration_minutes,
                         **row.public_details(),
+                        **guidance(row.id),
                         **(
                             {"description": row.description[:300]}
                             if row.description and configuration.business_type in SALON_TEMPLATES

@@ -10,6 +10,7 @@ from app.appointments.models import reference
 class Slot(BaseModel):
     starts_at: datetime
     ends_at: datetime
+    service_ends_at: datetime | None = None
 
 
 class AppointmentView(BaseModel):
@@ -21,6 +22,7 @@ class AppointmentView(BaseModel):
     service_id: UUID | None = None
     starts_at: datetime
     ends_at: datetime
+    service_ends_at: datetime | None = None
     status: Literal["booked", "cancelled", "completed", "no_show"]
     version: int
     number: int
@@ -30,6 +32,9 @@ class AppointmentView(BaseModel):
     outcome_at: datetime | None = None
     confirmed_at: datetime | None = None
     series_id: UUID | None = None
+    class_id: UUID | None = None
+    group_id: UUID | None = None
+    purchase_id: UUID | None = None
     feedback_score: int | None = None
     feedback_at: datetime | None = None
     created_at: datetime
@@ -47,6 +52,15 @@ class AppointmentView(BaseModel):
     def reference(self) -> str:
         """The appointment number as patients and staff quote it: A-1042."""
         return reference(self.number)
+
+
+class LinkedResult(BaseModel):
+    group_id: UUID
+    booked: list[AppointmentView]
+
+
+class ChangedVisits(BaseModel):
+    visits: list[AppointmentView]
 
 
 class RepeatResult(BaseModel):

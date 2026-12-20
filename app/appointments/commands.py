@@ -1,4 +1,5 @@
-from datetime import UTC, datetime, timedelta
+from calendar import monthrange
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Self
 from uuid import UUID
 
@@ -41,6 +42,8 @@ class SlotQuery(TimeWindow):
 class SlotRequest(SlotQuery):
     """The query string of a slot search."""
 
+    patient_id: UUID | None = None
+    moving_id: UUID | None = None
     # The appointment type; it sets how long each slot is.
     service_id: UUID | None = None
 
@@ -66,6 +69,11 @@ class BookAppointment(TimeCommand):
     service_id: UUID | None = None
     visit_type: VisitType | None = None
     reason: str | None = Field(default=None, max_length=200)
+
+
+class LinkedBooking(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    visits: list[BookAppointment] = Field(min_length=2, max_length=12)
 
 
 class RescheduleAppointment(TimeCommand):
@@ -99,16 +107,58 @@ class RecordVisit(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     outcome: Literal["arrived", "completed", "no_show", "booked"]
+    purchase_id: UUID | None = None
     expected_version: int = Field(ge=1)
 
 
 class RepeatAppointment(BaseModel):
-    """Book the same visit again every few weeks, at the same time of day."""
+    """Repeat at the same local time, anchoring short months to their last day."""
 
     model_config = ConfigDict(extra="forbid")
-    every_weeks: int = Field(ge=1, le=8)
+    every_weeks: int = Field(default=1, ge=1, le=8)
+    every_months: int | None = Field(default=None, ge=1, le=12)
+    every_days: int | None = Field(default=None, ge=1, le=365)
+    skip_dates: list[date] = Field(default_factory=list[date], max_length=52)
+
+    @model_validator(mode="after")
+    def one_interval(self) -> Self:
+        intervals = {"every_days", "every_weeks", "every_months"} & self.model_fields_set
+        if sum(getattr(self, key) is not None for key in intervals) > 1:
+            raise ValueError("Choose a single repeat interval")
+        return self
+
+    def occurrence(self, anchor: datetime, step: int) -> datetime:
+        if not self.every_months:
+            return anchor + timedelta(days=step * (self.every_days or self.every_weeks * 7))
+        years, offset = divmod(anchor.month - 1 + step * self.every_months, 12)
+        year, month = anchor.year + years, offset + 1
+        return anchor.replace(
+            year=year, month=month, day=min(anchor.day, monthrange(year, month)[1])
+        )
+
     # Visits in all, this one included.
-    times: int = Field(ge=2, le=12)
+    times: int = Field(ge=2, le=52)
+
+
+RelatedScope = Literal["group", "series", "class"]
+
+
+class RelatedChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope: RelatedScope
+    versions: dict[UUID, int] = Field(min_length=1, max_length=52)
+    action: Literal["cancel", "shift"]
+    offset_minutes: int | None = Field(default=None, ge=-525600, le=525600, multiple_of=5)
+
+    @model_validator(mode="after")
+    def validate_change(self) -> Self:
+        if self.action == "shift" and not self.offset_minutes:
+            raise ValueError("Set a nonzero time change")
+        if self.action == "cancel" and self.offset_minutes is not None:
+            raise ValueError("Do not move cancelled visits")
+        if any(version < 1 for version in self.versions.values()):
+            raise ValueError("Invalid visit version")
+        return self
 
 
 class CancelSeries(BaseModel):

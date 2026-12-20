@@ -16,6 +16,8 @@ class Permission(StrEnum):
     PATIENT_WRITE = "patient:write"
     APPOINTMENT_READ = "appointment:read"
     APPOINTMENT_WRITE = "appointment:write"
+    PACKAGE_SELL = "package:sell"
+    PACKAGE_REDEEM = "package:redeem"
     CALL_READ = "call:read"
     FOLLOW_UP_MANAGE = "follow_up:manage"
     KNOWLEDGE_READ = "knowledge:read"

@@ -8,6 +8,7 @@ existing clinics keep their own settings.
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.errors import ConflictError
 from app.identity.sessions import platform_scope
 from app.platform.models import PlatformAuditEvent, PlatformSettings
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
@@ -40,6 +41,7 @@ class WorkspaceDefaults(BaseModel):
     """A new clinic's settings, minus the details that are its own (name, address)."""
 
     model_config = ConfigDict(extra="forbid")
+    business_type: BusinessType = BusinessType.CLINIC
     hours: HoursSettings
     receptionist: ReceptionistSettings
     calls: CallSettings
@@ -48,6 +50,13 @@ class WorkspaceDefaults(BaseModel):
     privacy: PrivacySettings
     tickets: TicketSettings
     services: list[DefaultService] = Field(min_length=1, max_length=20)
+
+    @field_validator("scheduling")
+    @classmethod
+    def portable_rules(cls, rules: SchedulingSettings) -> SchedulingSettings:
+        if rules.overrides or rules.resources or rules.packs or rules.requirements:
+            raise ValueError("Assign locations, services and staff in the individual workspace")
+        return rules
 
     @field_validator("services")
     @classmethod
@@ -125,6 +134,7 @@ def product_defaults(business_type: BusinessType = BusinessType.CLINIC) -> Works
             "Other",
         ]
     return WorkspaceDefaults(
+        business_type=business_type,
         **document.model_dump(exclude={"clinic", "business_type"}),
         services=services,
     )
@@ -168,6 +178,8 @@ class WorkspaceDefaultsService:
             row = await session.get(PlatformSettings, 1, with_for_update=True)
             if row is None:
                 raise RuntimeError("platform_settings has no row; run the setup job")
+            if command and command.business_type != BusinessType.CLINIC:
+                raise ConflictError()
             row.workspace_defaults = command.model_dump(mode="json") if command else None
             session.add(
                 PlatformAuditEvent(

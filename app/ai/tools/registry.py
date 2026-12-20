@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, cast
 
 from pydantic import BaseModel, ValidationError
@@ -48,6 +49,12 @@ class Tool:
     handler: Callable[[Session, ConversationState, BaseModel], Awaitable[BaseModel]]
 
 
+@lru_cache(maxsize=64)
+def _parameters(schema: type[BaseModel]) -> dict[str, Any]:
+    # Only static schema classes are cached, never tenant data or bound handlers.
+    return wire_schema(schema.model_json_schema())
+
+
 class ToolRegistry:
     def __init__(self, tools: list[Tool], timeout_seconds: float = 5) -> None:
         if len({tool.name for tool in tools}) != len(tools):
@@ -64,9 +71,9 @@ class ToolRegistry:
             # The documents are all in the instructions already, or there are none.
             listed |= {"get_knowledge"}
         return tuple(
-            ToolSpec(tool.name, tool.description, wire_schema(tool.schema.model_json_schema()))
+            ToolSpec(tool.name, tool.description, _parameters(tool.schema))
             for tool in self._tools.values()
-            if tool.name in session.allowed_tools and tool.name not in listed
+            if tool.name in session.available_tools and tool.name not in listed
         )
 
     def validate(
@@ -74,7 +81,7 @@ class ToolRegistry:
     ) -> tuple[Tool, BaseModel]:
         session.validate(state)
         tool = self._tools.get(call.name)
-        if tool is None or call.name not in session.allowed_tools:
+        if tool is None or call.name not in session.available_tools:
             raise AssistantAuthorizationError("Tool is not permitted")
         if call.arguments is None:
             raise ToolValidationError("Tool arguments are invalid")

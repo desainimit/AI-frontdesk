@@ -355,3 +355,141 @@ async def test_a_caller_books_for_their_mother_in_her_name(tenancy: TenancyFixtu
     assert (record.contact_patient_id, record.contact_name) == (clinic.patient_id, "Meera Shah")
     own = await PatientService(UnitOfWork(clinic.sessions)).get(clinic.owner, clinic.patient_id)
     assert own.contact_name is None
+
+
+@pytest.mark.parametrize("answer", ["yes", "ok"])
+async def test_pending_booking_precedes_a_sent_reminder(
+    tenancy: TenancyFixture, answer: str
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.appointments.commands import BookAppointment
+    from app.core.database.rls import set_tenant_scope
+    from tests.integration.test_appointment_series import at
+
+    clinic = await Clinic(tenancy).open()
+    prior = await AppointmentService(UnitOfWork(clinic.sessions)).book(
+        clinic.owner,
+        BookAppointment(
+            patient_id=clinic.patient_id, provider_id=clinic.provider_id, starts_at=at(5, 11)
+        ),
+    )
+    async with tenancy.admin.begin() as db:
+        await set_tenant_scope(db, clinic.tenant_id)
+        db.add(
+            OutboundMessage(
+                tenant_id=clinic.tenant_id,
+                channel="sms",
+                kind="reminder",
+                recipient=PATIENT_NUMBER,
+                body="Reply 1 to confirm",
+                status="sent",
+                sent_at=datetime.now(UTC) - timedelta(hours=1),
+                appointment_id=prior.id,
+                dedupe_key=f"test:{uuid4()}",
+            )
+        )
+    runtime, _ = clinic.runtime(clinic.availability(), book_first_offered)
+    assistant = TextAssistant(runtime)
+    thread = await clinic.text("Book another appointment in three days.")
+    await assistant.answer(clinic.tenant_id, thread)
+    assert "Shall I book" in (await clinic.rows(OutboundMessage))[-1].body
+    await clinic.text(answer)
+    await assistant.answer(clinic.tenant_id, thread)
+    rows = await clinic.rows(Appointment)
+    assert len(rows) == 2
+    assert next(row for row in rows if row.id == prior.id).confirmed_at is None
+
+
+@pytest.mark.parametrize("industry", list(BusinessType))
+async def test_half_past_move_beats_old_reminder_and_respects_scoped_exception(
+    tenancy: TenancyFixture, industry: BusinessType
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.appointments.commands import BookAppointment
+    from app.core.database.rls import set_tenant_scope
+    from tests.evals.scenarios import LIST_MINE
+    from tests.integration.test_appointment_series import at
+
+    clinic = await Clinic(tenancy).open()
+    tenant = clinic.tenant_id
+    async with tenancy.admin.begin() as db:
+        await set_tenant_scope(db, tenant)
+        config = (
+            await db.scalars(select(TenantSettings).where(TenantSettings.tenant_id == tenant))
+        ).one()
+        config.document = {**config.document, "business_type": industry}
+    uow = UnitOfWork(clinic.sessions)
+    service = await ClinicService(uow).save_service(
+        clinic.owner, ServiceCommand(name="Consultation", duration_minutes=60)
+    )
+    settings = SettingsService(clinic.sessions)
+    await settings.save(
+        clinic.owner,
+        SettingsSection.SCHEDULING,
+        {
+            "rescheduling_enabled": False,
+            "cancellation_notice_minutes": 43200,
+            "overrides": [
+                {
+                    "scope": "service",
+                    "target_id": str(service.id),
+                    "rescheduling_enabled": True,
+                    "cancellation_notice_minutes": 10,
+                    "start_interval_minutes": 15,
+                }
+            ],
+        },
+    )
+    earlier = at(5, 17)
+    later = earlier + timedelta(minutes=30)
+    prior = await AppointmentService(uow).book(
+        clinic.owner,
+        BookAppointment(
+            patient_id=clinic.patient_id,
+            provider_id=clinic.provider_id,
+            starts_at=later,
+            service_id=service.id,
+        ),
+    )
+    async with tenancy.admin.begin() as db:
+        await set_tenant_scope(db, tenant)
+        db.add(
+            OutboundMessage(
+                tenant_id=tenant,
+                channel="sms",
+                kind="reminder",
+                recipient=PATIENT_NUMBER,
+                body="Reply 1 to confirm",
+                status="sent",
+                sent_at=datetime.now(UTC) - timedelta(hours=1),
+                appointment_id=prior.id,
+                dedupe_key=f"test:{uuid4()}",
+            )
+        )
+
+    def move(start: datetime) -> list[ToolCall]:
+        return [
+            ToolCall(
+                "c2",
+                "reschedule_appointment",
+                {"appointment_id": str(prior.id), "starts_at": start.isoformat()},
+            )
+        ]
+
+    runtime, _ = clinic.runtime(LIST_MINE, move(earlier), LIST_MINE, move(later))
+    assistant = TextAssistant(runtime)
+    for target, phrase in [
+        (earlier, "Move my appointment to 5:00 PM."),
+        (later, "Move it back to 5:30 PM please."),
+    ]:
+        thread = await clinic.text(phrase)
+        await assistant.answer(tenant, thread)
+        assert "Is that okay?" in (await clinic.rows(OutboundMessage))[-1].body
+        assert (await clinic.rows(Appointment))[0].starts_at != target
+        await clinic.text("Yes")
+        await assistant.answer(tenant, thread)
+        rows = await clinic.rows(Appointment)
+        assert len(rows) == 1 and rows[0].id == prior.id and rows[0].starts_at == target
+        assert rows[0].confirmed_at is None

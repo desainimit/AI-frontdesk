@@ -22,6 +22,7 @@ class Purpose(StrEnum):
     TTS = "tts"
     LLM = "llm"
     EMBEDDINGS = "embeddings"
+    PAYMENTS = "payments"
     EMAIL = "email"
     GOOGLE_CALENDAR = "google_calendar"
     MICROSOFT_CALENDAR = "microsoft_calendar"
@@ -261,6 +262,30 @@ class ApiKeySecrets(_Secrets):
 UUID_PATTERN = r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 
 
+class ChatSecrets(ApiKeySecrets):
+    standby_api_key: SecretStr | None = Field(default=None, min_length=16, max_length=256)
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if self.standby_api_key and (
+            not _printable(self.standby_api_key) or self.standby_api_key == self.api_key
+        ):
+            raise ValueError("Provide a different key for the standby account")
+        return self
+
+
+class StripeSecrets(ApiKeySecrets):
+    webhook_secret: SecretStr = Field(min_length=16, max_length=256)
+
+    @model_validator(mode="after")
+    def stripe_keys(self) -> Self:
+        if not self.api_key.get_secret_value().startswith(
+            ("sk_test_", "rk_test_", "sk_live_", "rk_live_")
+        ) or not self.webhook_secret.get_secret_value().startswith("whsec_"):
+            raise ValueError("Use Stripe server and endpoint signing keys")
+        return self
+
+
 class TelnyxConfig(_Config):
     texml_application_id: str = Field(pattern=r"^[0-9]{1,20}$")
     messaging_profile_id: str = Field(pattern=UUID_PATTERN)
@@ -432,11 +457,11 @@ _SPECS = (
         locked_fields=frozenset({"region"}),
         suffix_field="speech_key",
     ),
-    ProviderSpec("gemini", Purpose.LLM, "Google Gemini", GeminiChatConfig, ApiKeySecrets),
+    ProviderSpec("gemini", Purpose.LLM, "Google Gemini", GeminiChatConfig, ChatSecrets),
     ProviderSpec(
         "gemini", Purpose.EMBEDDINGS, "Google Gemini", GeminiEmbeddingsConfig, ApiKeySecrets
     ),
-    ProviderSpec("openrouter", Purpose.LLM, "OpenRouter", OpenRouterChatConfig, ApiKeySecrets),
+    ProviderSpec("openrouter", Purpose.LLM, "OpenRouter", OpenRouterChatConfig, ChatSecrets),
     ProviderSpec(
         "openrouter", Purpose.EMBEDDINGS, "OpenRouter", OpenRouterEmbeddingsConfig, ApiKeySecrets
     ),
@@ -474,7 +499,12 @@ PLATFORM_CATALOG: dict[tuple[Purpose, str], ProviderSpec] = {
     ),
 }
 CATALOG: dict[tuple[Purpose, str], ProviderSpec] = {
-    (spec.purpose, spec.provider): spec for spec in (*_SPECS, TELNYX)
+    (spec.purpose, spec.provider): spec
+    for spec in (
+        *_SPECS,
+        TELNYX,
+        ProviderSpec("stripe", Purpose.PAYMENTS, "Stripe Checkout", EmptyConfig, StripeSecrets),
+    )
 }
 
 

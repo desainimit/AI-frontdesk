@@ -64,6 +64,21 @@ def test_post_call_emergency_and_missing_snapshot_require_review() -> None:
     assert absent.outcome.follow_up == "human_review"
 
 
+def test_call_completion_and_redirect_do_not_imply_task_completion() -> None:
+    for snapshot in [
+        PostCallInput(transfer_attempted=True),
+        PostCallInput(failed_reply=True),
+        PostCallInput(safety_decision="transfer"),
+        PostCallInput(unfinished_appointments=True, bookings=1),
+        PostCallInput(appointment_action="reschedule_appointment", appointment_status="failed"),
+    ]:
+        outcome = analyze_post_call("completed", snapshot).outcome
+        assert outcome.call_status == "completed"
+        assert outcome.resolution == "needs_follow_up"
+        assert outcome.appointment_status == snapshot.appointment_status
+    assert analyze_post_call("completed", PostCallInput()).outcome.appointment_status is None
+
+
 class ScriptedStore:
     """One queued intent whose attempts grow each time it is retried."""
 

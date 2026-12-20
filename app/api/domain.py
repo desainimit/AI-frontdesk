@@ -1,9 +1,11 @@
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Query, Request, Response
 from sqlalchemy import select
 
+from app.api.packages import change_package
 from app.api.tenancy import (
     Context,
     Cursor,
@@ -18,17 +20,28 @@ from app.appointments.commands import (
     BookAppointment,
     CancelAppointment,
     CancelSeries,
+    LinkedBooking,
     RecordVisit,
+    RelatedChange,
+    RelatedScope,
     RepeatAppointment,
     RescheduleAppointment,
     SlotRequest,
     WalkIn,
 )
 from app.appointments.queue import QueueView
-from app.appointments.schemas import AppointmentView, RepeatResult, Slot
+from app.appointments.schemas import (
+    AppointmentView,
+    ChangedVisits,
+    LinkedResult,
+    RepeatResult,
+    Slot,
+)
 from app.appointments.service import AppointmentService
-from app.appointments.waitlist import WaitlistEntry, WaitlistView
-from app.auth.policies import Permission, require_permission
+from app.appointments.waitlist import SetPriority, WaitlistEntry, WaitlistView, rank_by
+from app.audit.events import AuditAction
+from app.audit.service import AuditService
+from app.auth.policies import Permission, has_permission, require_permission
 from app.calendar_sync.service import CalendarService
 from app.clinic.schemas import (
     ProviderScheduleView,
@@ -41,7 +54,7 @@ from app.clinic.schemas import (
 from app.clinic.service import ClinicService
 from app.core.database.pages import Page, decode_cursor, page
 from app.core.database.unit_of_work import UnitOfWork, enter_tenant_scope
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, NotFoundError
 from app.locations.schemas import CreateLocation, LocationView
 from app.locations.service import LocationService
 from app.patients.schemas import (
@@ -55,6 +68,7 @@ from app.patients.schemas import (
 from app.patients.service import PatientService
 from app.providers.schemas import CreateProvider, ProviderView, UpdateProvider
 from app.providers.service import ProviderService
+from app.settings.store import load_settings
 
 router = APIRouter(prefix="/api/v1", tags=["domain"])
 IdempotencyKey = Annotated[
@@ -216,7 +230,12 @@ async def list_slots(
 ) -> list[Slot]:
     """Free times for one provider. The appointment type sets how long each slot is."""
     return await AvailabilityService(UnitOfWork(database.session_factory)).slots(
-        context, provider_id, query, query.service_id
+        context,
+        provider_id,
+        query,
+        query.service_id,
+        beneficiary=query.patient_id,
+        moving=query.moving_id,
     )
 
 
@@ -298,6 +317,17 @@ async def book_appointment(
     return await _appointments(request, database).book(context, command, idempotency_key)
 
 
+@router.post("/appointments/linked", status_code=201)
+async def book_linked_appointments(
+    command: LinkedBooking,
+    request: Request,
+    context: Context,
+    database: DatabaseDependency,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> LinkedResult:
+    return await _appointments(request, database).book_linked(context, command, idempotency_key)
+
+
 @router.get("/appointments")
 async def list_appointments(
     context: Context,
@@ -344,11 +374,15 @@ async def appointment_queue(
 
 @router.post("/appointments/walk-in", status_code=201)
 async def walk_in(
-    command: WalkIn, context: Context, database: DatabaseDependency
+    command: WalkIn,
+    request: Request,
+    context: Context,
+    database: DatabaseDependency,
+    idempotency_key: IdempotencyKey = None,
 ) -> AppointmentView:
     """Someone at the desk without an appointment: the doctor's next free time today,
     marked arrived."""
-    return await AppointmentService(UnitOfWork(database.session_factory)).walk_in(context, command)
+    return await _appointments(request, database).walk_in(context, command, idempotency_key)
 
 
 @router.get("/appointments/{appointment_id}")
@@ -377,20 +411,56 @@ async def cancel_appointment(
 async def list_waitlist(
     context: Context, database: DatabaseDependency, limit: Limit = 50
 ) -> list[WaitlistView]:
-    """Who is waiting for a time (or was offered one), oldest first."""
+    """Open requests in the current matching order."""
     require_permission(context, Permission.APPOINTMENT_READ)
     async with database.session_factory.begin() as session:
         await enter_tenant_scope(session, context)
+        settings = await load_settings(session, context.tenant_id)
+        if not settings.waitlist_enabled:
+            return []
+        mode = settings.scheduling.waitlist_priority
         rows = await session.scalars(
             select(WaitlistEntry)
             .where(
                 WaitlistEntry.tenant_id == context.tenant_id,
                 WaitlistEntry.status.in_(("waiting", "offered")),
             )
-            .order_by(WaitlistEntry.created_at)
+            .order_by(rank_by(mode), WaitlistEntry.created_at, WaitlistEntry.id)
             .limit(limit)
         )
-        return [WaitlistView.model_validate(row) for row in rows]
+        result = [WaitlistView.model_validate(row) for row in rows]
+        now = datetime.now(UTC)
+        for item in result:
+            if item.status == "offered" and item.offer_expires_at and item.offer_expires_at <= now:
+                item.status = "waiting"
+                item.offered_starts_at = item.offer_expires_at = None
+            if not has_permission(context, Permission.PATIENT_READ):
+                item.name = ""
+            if mode != "staff":
+                item.priority = None
+        return result
+
+
+@router.post("/waitlist/{entry_id}/priority", status_code=204)
+async def prioritize_waitlist(
+    entry_id: UUID, command: SetPriority, context: Context, database: DatabaseDependency
+) -> Response:
+    require_permission(context, Permission.APPOINTMENT_WRITE)
+    async with UnitOfWork(database.session_factory).transaction(context) as tx:
+        settings = await tx.schedule.settings()
+        if not settings.waitlist_enabled or settings.scheduling.waitlist_priority != "staff":
+            raise ConflictError()
+        entry = await tx.appointments.session.get(WaitlistEntry, entry_id, with_for_update=True)
+        if entry is None or entry.tenant_id != context.tenant_id:
+            raise NotFoundError()
+        if entry.status not in ("waiting", "offered") or entry.priority != command.expected:
+            raise ConflictError()
+        if entry.priority != command.priority:
+            entry.priority = command.priority
+            AuditService(tx.audit).record(
+                context, AuditAction.WAITLIST_PRIORITY, "waitlist", entry_id
+            )
+    return Response(status_code=204)
 
 
 @router.post("/waitlist/{entry_id}/remove", status_code=204)
@@ -398,22 +468,55 @@ async def remove_from_waitlist(
     entry_id: UUID, context: Context, database: DatabaseDependency
 ) -> Response:
     require_permission(context, Permission.APPOINTMENT_WRITE)
-    async with database.session_factory.begin() as session:
-        await enter_tenant_scope(session, context)
-        entry = await session.get(WaitlistEntry, entry_id)
+    async with UnitOfWork(database.session_factory).transaction(context) as tx:
+        entry = await tx.appointments.session.get(WaitlistEntry, entry_id, with_for_update=True)
         if entry is None or entry.tenant_id != context.tenant_id:
             raise NotFoundError()
-        entry.status = "removed"
+        if entry.status in {"waiting", "offered"}:
+            entry.status = "removed"
+            AuditService(tx.audit).record(
+                context, AuditAction.WAITLIST_REMOVED, "waitlist", entry_id
+            )
     return Response(status_code=204)
 
 
 @router.post("/appointments/{appointment_id}/repeat")
 async def repeat_appointment(
-    appointment_id: UUID, command: RepeatAppointment, context: Context, database: DatabaseDependency
+    appointment_id: UUID,
+    command: RepeatAppointment,
+    request: Request,
+    context: Context,
+    database: DatabaseDependency,
 ) -> RepeatResult:
-    """Book the same visit again every few weeks; taken times are listed in `skipped`."""
-    return await AppointmentService(UnitOfWork(database.session_factory)).repeat(
-        context, appointment_id, command
+    """Repeat a visit at local time with conflicts listed in `skipped`."""
+    return await _appointments(request, database).repeat(context, appointment_id, command)
+
+
+@router.get("/appointments/{appointment_id}/related")
+async def related_appointments(
+    appointment_id: UUID,
+    scope: RelatedScope,
+    context: Context,
+    database: DatabaseDependency,
+) -> list[AppointmentView]:
+    return list(
+        await AppointmentService(UnitOfWork(database.session_factory)).related(
+            context, appointment_id, scope
+        )
+    )
+
+
+@router.post("/appointments/{appointment_id}/related")
+async def change_related_appointments(
+    appointment_id: UUID,
+    command: RelatedChange,
+    context: Context,
+    request: Request,
+    database: DatabaseDependency,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+) -> ChangedVisits:
+    return await _appointments(request, database).change_related(
+        context, appointment_id, command, idempotency_key
     )
 
 
@@ -431,12 +534,20 @@ async def cancel_appointment_series(
 
 @router.post("/appointments/{appointment_id}/visit")
 async def record_visit(
-    appointment_id: UUID, command: RecordVisit, context: Context, database: DatabaseDependency
+    appointment_id: UUID,
+    command: RecordVisit,
+    request: Request,
+    context: Context,
+    database: DatabaseDependency,
 ) -> AppointmentView:
     """What happened: arrived, seen ('completed'), not come ('no_show'), or undone."""
-    return await AppointmentService(UnitOfWork(database.session_factory)).record_visit(
-        context, appointment_id, command
-    )
+    appointments = AppointmentService(UnitOfWork(database.session_factory))
+    if command.purchase_id and command.outcome in {"completed", "no_show"}:
+        visit = await appointments.get(context, appointment_id)
+        await change_package(
+            visit.patient_id, command.purchase_id, "refresh", request, context, database
+        )
+    return await appointments.record_visit(context, appointment_id, command)
 
 
 @router.post("/appointments/{appointment_id}/reschedule")

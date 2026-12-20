@@ -70,6 +70,7 @@ PLATFORM_MANAGED = frozenset(
         "gemini_api_key",
         "openrouter_api_key",
         "llm_config",
+        "llm_standby_key",
         "product_name",
         "support_email",
         "google_calendar_client_id",
@@ -205,6 +206,7 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr = SecretStr("")
     # The platform model connection's settings: a model per job (app.ai.llm.models)
     # and how much the text model thinks. Empty uses the catalog defaults.
+    llm_standby_key: SecretStr = SecretStr("")
     llm_config: dict[str, Any] = Field(default_factory=dict)
     safety_semantic_enabled: bool = True
     # On calls: read how the caller seems and let it shape the reply and the voice.

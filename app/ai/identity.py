@@ -15,8 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai.caller_check import names_match
 from app.ai.session import Session
 from app.appointments.models import Appointment
-from app.appointments.waitlist import new_entry
+from app.appointments.waitlist import WaitlistEntry, new_entry
 from app.calls.models import Call
+from app.clinic.models import Service
 from app.conversation.state import (
     ConversationState,
     IdentifierType,
@@ -26,6 +27,7 @@ from app.conversation.state import (
 from app.core.database.unit_of_work import enter_tenant_scope
 from app.messaging.models import Conversation
 from app.patients.models import Patient
+from app.providers.models import Provider
 from app.settings.store import load_settings
 from app.tickets.service import open_ticket
 
@@ -265,6 +267,7 @@ class ContactIdentity:
         latest: date,
         provider_id: UUID | None,
         name: str,
+        service_id: UUID | None = None,
     ) -> bool:
         """Put the caller, or a family member they named, on the waitlist under the
         number they called from. False without a number to text."""
@@ -272,6 +275,60 @@ class ContactIdentity:
             return False
         async with self._sessions.begin() as database:
             await enter_tenant_scope(database, session.request(state))
+            if not (await load_settings(database, session.tenant_id)).waitlist_enabled:
+                return False
+            patient = await database.get(Patient, patient_id, with_for_update=True)
+            if (
+                patient is None
+                or patient.tenant_id != session.tenant_id
+                or patient.merged_into_id is not None
+                or patient.sms_opt_out
+                or await database.scalar(
+                    select(Patient.id)
+                    .where(
+                        Patient.tenant_id == session.tenant_id,
+                        Patient.phone == session.contact,
+                        Patient.sms_opt_out.is_(True),
+                    )
+                    .limit(1)
+                )
+            ):
+                return False
+            if provider_id:
+                provider = await database.get(Provider, provider_id)
+                if (
+                    not provider
+                    or provider.tenant_id != session.tenant_id
+                    or not provider.is_active
+                ):
+                    return False
+            if service_id:
+                service = await database.get(Service, service_id)
+                if (
+                    not service
+                    or service.tenant_id != session.tenant_id
+                    or not service.is_active
+                    or (
+                        provider_id
+                        and service.provider_ids
+                        and provider_id not in service.provider_ids
+                    )
+                ):
+                    return False
+            existing = await database.scalar(
+                select(WaitlistEntry.id).where(
+                    WaitlistEntry.tenant_id == session.tenant_id,
+                    WaitlistEntry.patient_id == patient_id,
+                    WaitlistEntry.provider_id.is_not_distinct_from(provider_id),
+                    WaitlistEntry.service_id.is_not_distinct_from(service_id),
+                    WaitlistEntry.contact == session.contact,
+                    WaitlistEntry.earliest == earliest,
+                    WaitlistEntry.latest == latest,
+                    WaitlistEntry.status.in_(("waiting", "offered")),
+                )
+            )
+            if existing:
+                return True
             database.add(
                 new_entry(
                     session.tenant_id,
@@ -280,6 +337,7 @@ class ContactIdentity:
                     earliest,
                     latest,
                     provider_id=provider_id,
+                    service_id=service_id,
                     name=name,
                     language=state.language,
                 )

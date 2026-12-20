@@ -16,7 +16,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.appointments.waitlist import offer_sendable
 from app.calls.models import PhoneNumber
+from app.core.database.rls import set_tenant_scope
 from app.core.settings import Settings
 from app.events.providers import (
     PermanentProviderError,
@@ -116,6 +118,12 @@ class MessageDelivery:
                 row.status, row.last_error = "failed", "too_late"
                 row.lease_token, row.lease_until = None, None
                 return True, None
+            if row.kind == "waitlist_offer":
+                await set_tenant_scope(session, row.tenant_id)
+                if not await offer_sendable(session, row.tenant_id, row.dedupe_key, row.recipient):
+                    row.status, row.last_error = "cancelled", "offer_unavailable"
+                    row.lease_token, row.lease_until = None, None
+                    return True, None
             lease = uuid4()
             row.status, row.lease_token = "sending", lease
             row.lease_until = now + timedelta(seconds=LEASE_SECONDS)

@@ -26,6 +26,8 @@ class DeepgramLiveStream:
         self._timeout = timeout_seconds
         self._closed = False
         self._parts: list[str] = []
+        self._confidence = 1.0
+        self._last_start = -1.0
         self._language_counts: Counter[str] = Counter()
         self._keepalive = asyncio.create_task(self._keep_alive())
 
@@ -64,16 +66,7 @@ class DeepgramLiveStream:
                     raise STTTransientError("Speech provider reported an error")
                 if kind == "UtteranceEnd":
                     if self._parts:
-                        final = " ".join(self._parts)
-                        languages = tuple(code for code, _ in self._language_counts.most_common())
-                        self._parts.clear()
-                        self._language_counts.clear()
-                        yield TranscriptionResult(
-                            final,
-                            True,
-                            language=languages[0] if languages else None,
-                            languages=languages,
-                        )
+                        yield self._finish()
                     continue
                 if kind != "Results":
                     continue
@@ -87,20 +80,19 @@ class DeepgramLiveStream:
                     raise ValueError("Invalid transcript")
                 confidence = float(alternative.get("confidence", 0))
                 if event.get("is_final") is True and text.strip():
+                    start = event.get("start")
+                    if isinstance(start, int | float):
+                        if start <= self._last_start:
+                            continue
+                        self._last_start = start
+                    self._confidence = min(self._confidence, confidence)
                     self._parts.append(text.strip())
                     self._language_counts.update(counts)
                 if sum(map(len, self._parts)) > 4000:
                     raise STTTransientError("Utterance exceeds limit")
                 if event.get("speech_final") is True:
-                    final = " ".join(self._parts)
-                    self._parts.clear()
-                    final_languages = tuple(code for code, _ in self._language_counts.most_common())
-                    final_language = final_languages[0] if final_languages else None
-                    self._language_counts.clear()
-                    if final:
-                        yield TranscriptionResult(
-                            final, True, confidence, final_language, languages=final_languages
-                        )
+                    if self._parts:
+                        yield self._finish()
                 elif text.strip():
                     yield TranscriptionResult(
                         text, False, confidence, language, languages=languages
@@ -110,6 +102,20 @@ class DeepgramLiveStream:
                 raise STTTransientError("Live speech connection ended") from None
         except (ValueError, KeyError, IndexError, TypeError):
             raise STTTransientError("Invalid live speech response") from None
+
+    def _finish(self) -> TranscriptionResult:
+        languages = tuple(code for code, _ in self._language_counts.most_common())
+        final = TranscriptionResult(
+            " ".join(self._parts),
+            True,
+            self._confidence,
+            languages[0] if languages else None,
+            languages=languages,
+        )
+        self._parts.clear()
+        self._language_counts.clear()
+        self._confidence = 1.0
+        return final
 
     async def close(self) -> None:
         if self._closed:

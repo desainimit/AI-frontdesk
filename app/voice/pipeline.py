@@ -26,7 +26,7 @@ from app.voice.processors.interruption import (
     InterruptionHandler,
 )
 from app.voice.stt.base import SpeechToTextProvider, STTStream, TranscriptionResult
-from app.voice.tts.base import TextToSpeechProvider
+from app.voice.tts.base import TextToSpeechProvider, TTSTransientError
 from app.voice.tts.delivery import NEUTRAL, Delivery
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # Audio is sent this far ahead of what the caller hears. Twilio plays it from its buffer,
 # so the next sentence can start without a gap, and `clear` still stops it at once.
 LEAD_SECONDS = 0.4
-# A mark Twilio never echoes back counts as played this long after its audio ended.
+# Allow a missing playback mark to release the queue without claiming delivery.
 MARK_GRACE_SECONDS = 1.5
 # A noise stopped the receptionist but no words followed: carry on after this long.
 RESUME_AFTER_SECONDS = 1.5
@@ -137,7 +137,8 @@ class Speech:
         made = bytearray()
         try:
             async for frame in source:
-                made.extend(frame)
+                if self._on_complete is not None:
+                    made.extend(frame)
                 self._queue.put_nowait(frame)
         except asyncio.CancelledError:
             self._queue.put_nowait(None)
@@ -249,7 +250,7 @@ class VoicePipeline:
         self._held: TranscriptionResult | None = None
         self._hold_task: asyncio.Task[None] | None = None
         self._turns: asyncio.Queue[TranscriptionResult] = asyncio.Queue(maxsize=8)
-        self._background_tasks: set[asyncio.Task[None]] = set()
+        self._clearing: asyncio.Task[None] | None = None
         self._running = False
         # Marks sent after each piece of speech, oldest first; Twilio echoes each one
         # back when that speech has finished playing.
@@ -261,6 +262,7 @@ class VoicePipeline:
         self._played.set()
         # A "mm-hmm" heard while the receptionist was talking, kept until it finishes.
         self._deferred: TranscriptionResult | None = None
+        self._deferred_operation: str | None = None
         # The greeting's first sentence is said whole; what the caller says over it waits.
         self._protected = False
         self._over_greeting: TranscriptionResult | None = None
@@ -392,13 +394,13 @@ class VoicePipeline:
         self._played.set()
         self.interrupted_at = monotonic()
         self._play_clock = monotonic()
-        task = asyncio.create_task(self._send_clear())
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+        if self._clearing is None or self._clearing.done():
+            self._clearing = asyncio.create_task(self._send_clear())
 
     async def _send_clear(self) -> None:
         try:
-            await self.send_frame(self.interruption.twilio_clear_message())
+            async with asyncio.timeout(1):
+                await self.send_frame(self.interruption.twilio_clear_message())
         except Exception:
             logger.warning("voice_clear_failed")
 
@@ -408,8 +410,7 @@ class VoicePipeline:
             return
         self.check_tasks()
         if self._marks and monotonic() >= self._playback_deadline:
-            # Twilio did not echo the marks back; the audio has long since played.
-            self._acknowledge(next(reversed(self._marks)))
+            self._expire_marks()
         self.received_frames += 1
         pcm16 = ulaw_to_pcm(ulaw_audio)
 
@@ -458,6 +459,10 @@ class VoicePipeline:
                     break
                 self.transcript_history.append(result)
                 del self.transcript_history[:-20]
+                if result.speech_started:
+                    self._caller_active()
+                    if self._held is not None:
+                        self._hold(self._held)
                 if not result.text.strip():
                     continue
                 if not result.is_final:
@@ -475,9 +480,23 @@ class VoicePipeline:
                 if self._protected:
                     self._hold_over_greeting(result)
                     continue
+                if (
+                    self._replying
+                    and result.confidence < BARGE_IN_CONFIDENCE
+                    and len(result.text.split()) <= 3
+                ):
+                    # Never let uncertain background speech authorize an action.
+                    continue
                 if self._replying and not interrupts(result.text, self._language):
                     # "Okay" while the receptionist is talking means "go on"; one stray
                     # word is not worth stopping her for either.
+                    state = self.conversation_state
+                    pending = (
+                        state.appointment_operation
+                        if state and state.awaiting_confirmation
+                        else None
+                    )
+                    self._deferred_operation = pending.key if pending else None
                     self._deferred = result
                     continue
                 self._deferred = None
@@ -552,10 +571,30 @@ class VoicePipeline:
         "mm-hmm" heard during a reply needed no answer."""
         deferred, self._deferred = self._deferred, None
         state = self.conversation_state
+        key, self._deferred_operation = self._deferred_operation, None
         if deferred is None or state is None:
             return
+        if key:
+            # A reply during this readback warrants clarification, never a write.
+            operation = state.appointment_operation
+            if (
+                operation
+                and operation.key == key
+                and state.awaiting_confirmation
+                and not self._turns.full()
+            ):
+                state.reply_cut_off = True
+                self._turns.put_nowait(deferred)
+            return
         asked = (state.last_agent_response or "").rstrip().endswith(("?", "?"))
-        if asked or state.awaiting_confirmation:
+        # The reply can arm an action after the caller already said "yes".
+        if (
+            asked
+            and not state.reply_cut_off
+            and not state.awaiting_confirmation
+            and not state.identity_state.pending_name
+            and not state.safety_state.transfer_offered
+        ):
             with suppress(asyncio.QueueFull):
                 self._turns.put_nowait(deferred)
 
@@ -733,6 +772,13 @@ class VoicePipeline:
 
         if self._marks and not follow_on:
             self._stop_playback()
+        # A delayed clear must not erase the start of the replacement answer.
+        if self._clearing is not None:
+            try:
+                await asyncio.shield(self._clearing)
+            except asyncio.CancelledError:
+                speech.cancel()
+                raise
         self._active_tts_task = asyncio.create_task(self._stream(speech))
         try:
             return await self._active_tts_task
@@ -754,7 +800,7 @@ class VoicePipeline:
                     await self._played.wait()
             except TimeoutError:
                 if self._marks:
-                    self._acknowledge(next(reversed(self._marks)))
+                    self._expire_marks()
 
     async def _pace(self) -> None:
         ahead = self._play_clock - monotonic()
@@ -792,6 +838,8 @@ class VoicePipeline:
                 speech.duration += len(frame) / 8000
                 self._play_clock = begins + len(frame) / 8000
             if not self.interruption.is_interrupted and self._running:
+                if first_chunk and speech.text:
+                    raise TTSTransientError("Speech service returned no audio")
                 name = "tts-" + uuid4().hex
                 self._marks[name] = speech
                 self._playback_deadline = max(monotonic(), self._play_clock) + MARK_GRACE_SECONDS
@@ -803,6 +851,14 @@ class VoicePipeline:
             if not completed and not self._marks:
                 self.interruption.set_synthesizing(False)
         return completed
+
+    def _expire_marks(self) -> None:
+        # A playback estimate can release the queue but cannot prove delivery.
+        self._marks.clear()
+        self._played.set()
+        if self._active_tts_task is None or self._active_tts_task.done():
+            self.interruption.set_synthesizing(False)
+        logger.warning("voice_playback_ack_timeout")
 
     def acknowledge_playback(self, name: str) -> None:
         if name in self._marks:
@@ -835,18 +891,19 @@ class VoicePipeline:
                 self._silence_task,
                 self._hold_task,
                 self._warming,
+                self._clearing,
             )
             if task is not None
         ]
-        tasks.extend(self._background_tasks)
         for task in tasks:
             if not task.done():
                 task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         if self._stt_stream:
-            async with asyncio.timeout(5):
-                await self._stt_stream.close()
+            with suppress(Exception):
+                async with asyncio.timeout(5):
+                    await self._stt_stream.close()
         for provider in (self.tts, self.stt):
             release = getattr(provider, "aclose", None)
             if release is not None:

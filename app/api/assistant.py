@@ -20,7 +20,7 @@ from app.appointments.models import Appointment
 from app.audit.events import AuditAction
 from app.audit.models import AuditEvent
 from app.auth.context import ActorType
-from app.auth.policies import Permission, require_permission
+from app.auth.policies import Permission, has_permission, require_permission
 from app.calls.models import Call
 from app.core.database.pages import Page, decode_cursor, page
 from app.core.database.unit_of_work import enter_tenant_scope
@@ -346,6 +346,11 @@ class OutcomeSummary(BaseModel):
     calls: int
     # Calls in which an appointment was booked, and the share of calls that is.
     calls_with_booking: int
+    calls_with_appointment_change: int | None = None
+    class_seats: int | None = None
+    linked_visits: int | None = None
+    recurring_visits: int | None = None
+    credits_used: int | None = None
     booking_rate: float | None
     # Calls passed to the team (a ticket from the call).
     calls_to_team: int
@@ -384,36 +389,53 @@ async def outcome_summary(
     tenant = context.tenant_id
     async with database.session_factory.begin() as session:
         await enter_tenant_scope(session, context)
+        # Attribute outcomes to the call's cohort, even if an action crossed midnight.
+        cohort = (Call.tenant_id == tenant, Call.created_at >= since, Call.created_at < until)
         calls = await session.execute(
             select(
                 func.count(),
                 func.avg(func.extract("epoch", Call.ended_at - Call.started_at)).filter(
                     Call.ended_at.is_not(None), Call.started_at.is_not(None)
                 ),
-            ).where(Call.tenant_id == tenant, Call.created_at >= since, Call.created_at < until)
+            ).where(*cohort)
         )
         call_count, seconds = calls.one()
-        booked = await session.execute(
+        receptionist = (
+            AuditEvent.tenant_id == tenant,
+            AuditEvent.actor_type == ActorType.SYSTEM.value,
+        )
+        created = AuditEvent.action == AuditAction.APPOINTMENT_CREATED.value
+        changes = await session.execute(
             select(
-                func.count(func.distinct(AuditEvent.call_id)),
-                func.count(),
-            ).where(
-                AuditEvent.tenant_id == tenant,
-                AuditEvent.action == AuditAction.APPOINTMENT_CREATED.value,
-                # A caller's actions are recorded as the system's, with their call.
-                AuditEvent.actor_type == ActorType.SYSTEM.value,
+                func.count(func.distinct(Call.id)).filter(created),
+                func.count(func.distinct(Call.id)),
+            )
+            .join(AuditEvent, AuditEvent.call_id == Call.id)
+            .where(
+                *cohort,
+                *receptionist,
+                AuditEvent.action.in_(
+                    [
+                        AuditAction.APPOINTMENT_CREATED.value,
+                        AuditAction.APPOINTMENT_RESCHEDULED.value,
+                        AuditAction.APPOINTMENT_CANCELLED.value,
+                    ]
+                ),
+            )
+        )
+        calls_booked, calls_changed = changes.one()
+        by_receptionist = await session.scalar(
+            select(func.count()).where(
+                *receptionist,
+                created,
                 AuditEvent.created_at >= since,
                 AuditEvent.created_at < until,
             )
         )
-        calls_booked, by_receptionist = booked.one()
         to_team = await session.scalar(
-            select(func.count(func.distinct(Ticket.call_id))).where(
-                Ticket.tenant_id == tenant,
-                Ticket.call_id.is_not(None),
-                Ticket.created_at >= since,
-                Ticket.created_at < until,
-            )
+            select(func.count(func.distinct(Call.id)))
+            .join(Ticket, Ticket.call_id == Call.id)
+            .where(*cohort, Ticket.tenant_id == tenant)
         )
         texts = await session.scalar(
             select(func.count(func.distinct(ConversationMessage.conversation_id))).where(
@@ -429,21 +451,37 @@ async def outcome_summary(
                 func.count().filter(Appointment.status == "no_show"),
                 func.count(Appointment.feedback_score),
                 func.avg(Appointment.feedback_score),
+                func.count(Appointment.class_id).filter(Appointment.status != "cancelled"),
+                func.count(Appointment.group_id).filter(Appointment.status != "cancelled"),
+                func.count(Appointment.series_id).filter(Appointment.status != "cancelled"),
+                func.count(Appointment.purchase_id),
             ).where(
                 Appointment.tenant_id == tenant,
                 Appointment.starts_at >= since,
                 Appointment.starts_at < until,
             )
         )
-        attended, missed, rated, rating = visits.one()
+        attended, missed, rated, rating, seats, linked, repeats, credits = visits.one()
+    operations = has_permission(context, Permission.APPOINTMENT_READ)
+    billing = (
+        operations
+        and context.actor_type == ActorType.USER
+        and has_permission(context, Permission.SETTINGS_UPDATE)
+        and has_permission(context, Permission.PATIENT_READ)
+    )
     return OutcomeSummary(
         calls=call_count,
         calls_with_booking=calls_booked,
+        calls_with_appointment_change=calls_changed,
+        class_seats=seats if operations else None,
+        linked_visits=linked if operations else None,
+        recurring_visits=repeats if operations else None,
+        credits_used=credits if billing else None,
         booking_rate=_share(calls_booked, call_count),
         calls_to_team=to_team or 0,
         average_call_seconds=round(float(seconds), 1) if seconds is not None else None,
         text_conversations=texts or 0,
-        booked_by_receptionist=by_receptionist,
+        booked_by_receptionist=by_receptionist or 0,
         attended=attended,
         no_show=missed,
         attended_rate=_share(attended, attended + missed),

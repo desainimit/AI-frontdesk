@@ -44,7 +44,12 @@ _BOOKED = re.compile(
         (
             r"\b(is|it's|you're|you are|have|i've|i have|i'll|i will|all)\s+"
             r"(now\s+|just\s+)?(booked|book it|set|confirmed)\b",
-            r"\bbooked\b",
+            r"(?<!not )(?<!fully )(?<!n't )(?<!never )\bbooked\b",
+            r"\b(?:i've|we've|i have|we have|i|we) (?:just |now |already )?"
+            r"(?:scheduled|rescheduled|confirmed|reserved|moved|cancelled|canceled)\b",
+            r"\b(?:appointment|visit|booking) (?:has been|is now|was) "
+            r"(?:scheduled|rescheduled|confirmed|moved|cancelled|canceled)\b",
+            r"\b(?:he reservado|j'ai réservé|ich habe .{1,60} gebucht|agendei)\b",
             # Hindi and Hinglish
             r"बुक\s?(कर\s?(दिया|दी|दिए|देती|देता|रही|रहा)|हो\s?(गया|गई|चुका))",
             r"(पक्का|confirm)\s?(हो\s?गया|कर\s?दिया)",
@@ -62,9 +67,24 @@ _BOOKED = re.compile(
 )
 
 
+# Remove only the non-claim span so it cannot mask a second, false success.
+_NON_CLAIM = re.compile(
+    r"\b(?:time|slot|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    r"|\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?) (?:is|was) (?:already |fully |completely )?booked\b"
+    r"|\b(?:we're |we are |is )?(?:fully|completely) booked\b|\bdouble-booked\b"
+    r"|\b(?:would you like (?:me|us) to|shall (?:i|we)|can (?:i|we))"
+    r" (?:get|have) (?:it|that|this|you) booked\b"
+    r"|\b(?:esa|esta|la) hora ya está reservada\b"
+    r"|\b(?:ce créneau est déjà réservé|dieser termin ist bereits gebucht"
+    r"|esse horário já está marcado)\b",
+    re.IGNORECASE,
+)
+
+
 def claims_a_booking(text: str) -> bool:
-    """The reply says an appointment is booked, or is being booked right now."""
-    return bool(_BOOKED.search(text))
+    """The reply claims a write. A question or occupied time can coexist with one."""
+    normalized = text.replace("\u2019", "'")
+    return bool(_BOOKED.search(_NON_CLAIM.sub("", normalized)))
 
 
 def promises_a_lookup(text: str) -> bool:
@@ -105,7 +125,9 @@ def settles_a_time(text: str, offered: list[dict[str, Any]]) -> str | None:
     caller's yes book anything. The times are matched as the server worded them, so
     this works in every language.
     """
-    if text.rstrip().endswith("?"):
+    if text.rstrip().endswith("?") or re.search(
+        r"\b(?:is|was) (?:already booked|free|available|unavailable)\b", text, re.I
+    ):
         return None
     said = " ".join(text.casefold().split())
     times = {

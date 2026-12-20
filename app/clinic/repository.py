@@ -129,19 +129,22 @@ class ScheduleRepository:
         self, provider_id: UUID, settings: ClinicConfiguration
     ) -> ProviderCalendar | None:
         """When an active provider works, or None when they cannot be booked at all."""
-        timezone = await self._session.scalar(
-            select(Location.timezone)
+        location = await self._session.execute(
+            select(Location.id, Location.timezone)
             .join(Provider, Provider.location_id == Location.id)
             .where(
+                Location.tenant_id == self._tenant_id,
                 Provider.tenant_id == self._tenant_id,
                 Provider.id == provider_id,
                 Provider.is_active.is_(True),
             )
         )
-        if timezone is None:
+        row = location.one_or_none()
+        if row is None:
             return None
         return ProviderCalendar(
-            timezone=timezone,
+            timezone=row.timezone,
+            location_id=row.id,
             windows=[
                 (row.weekday, row.starts, row.ends) for row in await self.windows(provider_id)
             ],

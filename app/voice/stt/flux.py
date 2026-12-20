@@ -47,6 +47,7 @@ class FluxLiveStream:
         self._timeout = timeout_seconds
         self._closed = False
         self._pending = bytearray()
+        self._last_turn = -1
 
     async def send_audio(self, audio: bytes) -> None:
         if self._closed:
@@ -78,6 +79,9 @@ class FluxLiveStream:
                     raise STTTransientError("Speech provider reported an error")
                 if kind != "TurnInfo":
                     continue
+                index = event.get("turn_index")
+                if isinstance(index, int) and index <= self._last_turn:
+                    continue
                 text = event.get("transcript") or ""
                 if not isinstance(text, str) or len(text) > 4000:
                     raise ValueError("Invalid transcript")
@@ -86,6 +90,8 @@ class FluxLiveStream:
                 confidence = _confidence(event.get("words"))
                 name = event.get("event")
                 if name == "EndOfTurn":
+                    if isinstance(index, int):
+                        self._last_turn = index
                     if text.strip():
                         yield TranscriptionResult(
                             text.strip(), True, confidence, language, languages=languages

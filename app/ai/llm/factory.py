@@ -1,11 +1,20 @@
 import logging
+from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
-from app.ai.llm.base import LLMProvider, UsageMeter
+from app.ai.llm.base import (
+    ChatRequest,
+    LLMCredentialsError,
+    LLMCreditsError,
+    LLMProvider,
+    LLMRequest,
+    ModelEvent,
+    UsageMeter,
+)
 from app.ai.llm.models import Effort, Job, ModelChoiceError, ModelProfile, model_jobs, profile
 from app.core.settings import Settings
 
@@ -19,8 +28,29 @@ MAX_OUTPUT_TOKENS = 2048
 
 
 @dataclass
+class QuickWithStandby:
+    primary: LLMProvider
+    standby: LLMProvider
+
+    def stream(self, request: ChatRequest) -> AsyncIterator[ModelEvent]:
+        return self.primary.stream(request)
+
+    async def generate_structured[T: BaseModel](self, request: LLMRequest, schema: type[T]) -> T:
+        try:
+            return await self.primary.generate_structured(request, schema)
+        except (LLMCredentialsError, LLMCreditsError):
+            return await self.standby.generate_structured(request, schema)
+
+    async def close(self) -> None:
+        try:
+            await self.primary.close()
+        finally:
+            await self.standby.close()
+
+
+@dataclass
 class ModelSet:
-    """The models one conversation uses, one per job, all on one provider account."""
+    """The models one conversation uses, with an optional second billing account."""
 
     # Replies: the text model in messages, the call model on a call.
     reply: LLMProvider
@@ -33,6 +63,7 @@ class ModelSet:
     meter: UsageMeter = field(default_factory=UsageMeter)
     # A model handed in from outside (a test's) is closed by whoever made it.
     owned_by_caller: bool = False
+    independent_backup: bool = False
 
     @property
     def owned(self) -> tuple[LLMProvider, ...]:
@@ -91,7 +122,13 @@ def provider_for(slug: str, api_key: SecretStr, *, voice: bool = False) -> LLMPr
 
 
 def open_models(
-    provider: str, api_key: SecretStr, config: dict[str, Any], account: str, *, voice: bool
+    provider: str,
+    api_key: SecretStr,
+    config: dict[str, Any],
+    account: str,
+    *,
+    voice: bool,
+    standby_key: SecretStr | None = None,
 ) -> ModelSet:
     """The models for one conversation from a model connection's settings.
 
@@ -108,18 +145,24 @@ def open_models(
     chosen: Effort | None = config.get("thinking_level", "low")
     meter = UsageMeter("platform" if account == "platform" else "clinic")
 
-    def build(job: Job) -> LLMProvider:
+    def build(job: Job, key: SecretStr = api_key) -> LLMProvider:
         model = jobs.for_job(job)
         quickest = voice or job == "quick"
         effort = model.lowest_effort if quickest else chosen
         # Quick checks report their usage here; replies report it with their turn.
-        return _provider(
-            model, api_key, effort, fastest=voice, meter=meter if job == "quick" else None
-        )
+        return _provider(model, key, effort, fastest=voice, meter=meter if job == "quick" else None)
 
-    return ModelSet(
-        build("voice" if voice else "text"), build("quick"), build("backup"), account, meter
-    )
+    quick = build("quick")
+    if standby_key and standby_key.get_secret_value() and standby_key != api_key:
+        return ModelSet(
+            build("voice" if voice else "text"),
+            QuickWithStandby(quick, build("quick", standby_key)),
+            build("backup", standby_key),
+            account,
+            meter,
+            independent_backup=True,
+        )
+    return ModelSet(build("voice" if voice else "text"), quick, build("backup"), account, meter)
 
 
 def platform_models(settings: Settings, *, voice: bool = False) -> ModelSet | None:
@@ -128,4 +171,11 @@ def platform_models(settings: Settings, *, voice: bool = False) -> ModelSet | No
     key = settings.platform_llm_key
     if not key.get_secret_value():
         return None
-    return open_models(settings.llm_provider, key, settings.llm_config, "platform", voice=voice)
+    return open_models(
+        settings.llm_provider,
+        key,
+        settings.llm_config,
+        "platform",
+        voice=voice,
+        standby_key=settings.llm_standby_key,
+    )

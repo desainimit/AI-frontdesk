@@ -14,17 +14,21 @@ from app.audit.models import AuditEvent
 from app.auth.context import ActorType, RequestContext
 from app.auth.policies import Permission, require_permission
 from app.calls.models import Call
+from app.clinic.models import Service
 from app.core.database.pages import decode_cursor, encode_cursor
 from app.core.database.unit_of_work import enter_tenant_scope
 from app.core.errors import NotFoundError, ValidationFailedError
 from app.core.settings import Settings
 from app.integrations.resolver import TenantIntegrationResolver
+from app.locations.models import Location
 from app.platform.voices import allowed_ids
+from app.providers.models import Provider
 from app.settings.models import SettingsChange, TenantSettings
 from app.settings.schemas import (
     SECTION_MODELS,
     ClinicConfiguration,
     FieldChange,
+    SchedulingSettings,
     SettingsChangePage,
     SettingsChangeView,
     SettingsSection,
@@ -113,7 +117,33 @@ class SettingsService:
             if row is None:
                 raise NotFoundError()
             try:
-                saved = SECTION_MODELS[section].model_validate(value).model_dump(mode="json")
+                parsed = SECTION_MODELS[section].model_validate(value)
+                if isinstance(parsed, SchedulingSettings):
+                    for scope, model in (
+                        ("service", Service),
+                        ("location", Location),
+                        ("provider", Provider),
+                    ):
+                        ids = {rule.target_id for rule in parsed.overrides if rule.scope == scope}
+                        if scope == "service":
+                            ids.update(item.service_id for item in parsed.packs)
+                            ids.update(s for item in parsed.packs for s in item.additional_services)
+                            for requirement in parsed.requirements:
+                                ids.update((requirement.service_id, requirement.prior_service_id))
+                            ids.update(
+                                identity for pool in parsed.resources for identity in pool.services
+                            )
+                        if ids:
+                            found = await session.scalars(
+                                select(model.id).where(
+                                    model.tenant_id == context.tenant_id, model.id.in_(ids)
+                                )
+                            )
+                            if set(found) != ids:
+                                raise ValidationFailedError(
+                                    [("overrides", "Select an item in this workspace.")]
+                                )
+                saved = parsed.model_dump(mode="json")
             except ValidationError as failure:
                 raise ValidationFailedError.from_pydantic(failure) from None
             if self._settings is not None and section in {
