@@ -24,7 +24,7 @@ maintainers who can authorize releases.
 | Repository | Automatic checks |
 | --- | --- |
 | `desainimit/AI-frontdesk` | `backend-ci` runs validation, a disposable Compose smoke test and the release script tests. Validation includes PostgreSQL, Redis, two setup runs and an Alembic drift check. |
-| `desainimit/AI-Frontdesk-FE` | `frontend-ci` verifies generated types, tokens, contrast, lint, tests, type checks, the three production builds and browser suites. Configuring the backend also enables the paired test on master pushes. |
+| `desainimit/AI-Frontdesk-FE` | `frontend-ci` verifies generated types, tokens, contrast, lint, unit tests, type checks and the three production builds. The Playwright browser suites run locally on demand. |
 
 Require the PR checks that run on each PR. The paired job runs on trusted master
 pushes, manual frontend CI runs on master and again during release. It uses
