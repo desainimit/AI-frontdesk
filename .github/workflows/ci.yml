@@ -2,6 +2,7 @@ name: backend-ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -73,6 +74,9 @@ jobs:
       COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
       POSTGRES_USER: ci
       POSTGRES_PASSWORD: ci-ephemeral-only
+      # Some Compose releases also expand the password defaults inside the URLs.
+      POSTGRES_APP_PASSWORD: ci-runtime-only
+      POSTGRES_WORKER_PASSWORD: ci-worker-only
       POSTGRES_DB: frontdesk_test
       DATABASE_URL: postgresql+asyncpg://frontdesk_app:ci-runtime-only@postgres:5432/frontdesk_test
       MIGRATION_DATABASE_URL: postgresql+asyncpg://ci:ci-ephemeral-only@postgres:5432/frontdesk_test
