@@ -32,6 +32,11 @@ PLATFORM_MANAGED = frozenset(
         "platform_session_minutes",
         "twilio_account_sid",
         "twilio_auth_token",
+        "telnyx_account_id",
+        "telnyx_api_key",
+        "telnyx_public_key",
+        "telnyx_texml_application_id",
+        "telnyx_messaging_profile_id",
         "stt_provider",
         "tts_provider",
         "routed_stt_config",
@@ -138,6 +143,11 @@ class Settings(BaseSettings):
     # the platform account configured by the provider keys below.
     twilio_account_sid: str = ""
     twilio_auth_token: SecretStr = SecretStr("")
+    telnyx_account_id: str = ""
+    telnyx_api_key: SecretStr = SecretStr("")
+    telnyx_public_key: str = ""
+    telnyx_texml_application_id: str = ""
+    telnyx_messaging_profile_id: str = ""
     telephony_public_base_url: str = ""
     stt_provider: Literal["deepgram", "azure", "language_router", "sarvam", "sarvam_router"] = (
         "deepgram"
@@ -254,6 +264,16 @@ class Settings(BaseSettings):
     def platform_twilio(self) -> bool:
         """Whether the platform's own Twilio account is configured."""
         return bool(self.twilio_account_sid and self.twilio_auth_token.get_secret_value())
+
+    @property
+    def platform_telnyx(self) -> bool:
+        return bool(
+            self.telnyx_account_id
+            and self.telnyx_api_key.get_secret_value()
+            and self.telnyx_public_key
+            and self.telnyx_texml_application_id
+            and self.telnyx_messaging_profile_id
+        )
 
     @property
     def platform_llm_key(self) -> SecretStr:

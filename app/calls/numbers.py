@@ -30,6 +30,7 @@ class LineTakenError(ConflictError):
 
 
 class NumberView(BaseModel):
+    telephony_provider: str
     id: UUID
     number: str
     label: str
@@ -78,6 +79,7 @@ def _query():
 
 def _view(row: PhoneNumber, provider: str | None, location: str | None) -> NumberView:
     return NumberView(
+        telephony_provider=row.telephony_provider,
         id=row.id,
         number=row.number,
         label=row.label,

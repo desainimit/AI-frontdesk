@@ -3,8 +3,10 @@
 import base64
 import json
 import secrets
+import smtplib
 from collections.abc import AsyncGenerator
 from typing import Any
+from unittest.mock import Mock
 from urllib.parse import parse_qs
 from uuid import uuid4
 
@@ -20,7 +22,7 @@ from app.core.settings import Settings
 from app.integrations.verifiers import Verification
 from app.main import create_app
 from app.platform.connections import refresh_platform
-from app.platform.models import PlatformConnection
+from app.platform.models import PlatformAuditEvent, PlatformConnection
 from tests.fakes import FakeDependency
 from tests.integration.identity_harness import IdentityHarness
 from tests.integration.test_integrations import FakeVerifier
@@ -76,6 +78,7 @@ async def test_administrator_saves_verifies_and_removes_a_provider_account(
         assert [item["purpose"] for item in listed] == [
             "email",
             "telephony",
+            "telephony_telnyx",
             "stt",
             "tts",
             "llm",
@@ -147,6 +150,56 @@ async def test_administrator_saves_verifies_and_removes_a_provider_account(
         # Only platform administrators reach any of this.
         member = await client.get("connections", headers=tenancy.a.headers)
         assert member.status_code == 403
+
+
+async def test_platform_test_email_rejection_timeout_and_acceptance(
+    tenancy: TenancyFixture, platform: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin = await IdentityHarness(tenancy).admin()
+    app = create_app(platform, redis_factory=lambda _: FakeDependency(), rate_limits=False)
+    monkeypatch.setattr(
+        "app.platform.connections._check_smtp", Mock(return_value=Verification("verified", "ok"))
+    )
+    send = Mock(side_effect=[smtplib.SMTPDataError(550, b"private details"), TimeoutError(), None])
+    monkeypatch.setattr("app.platform.connections.send_smtp", send)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test/api/v1/platform/",
+            headers=admin.headers,
+        ) as client,
+    ):
+        path = "connections/email/test"
+        body = {"to": "inbox@example.test"}
+        assert (await client.post(path, json=body)).status_code == 409
+        saved = await client.put(
+            "connections/email",
+            json={
+                "provider": "smtp",
+                "config": {"host": "smtp.example.test", "sender": "sender@example.test"},
+                "secrets": {"password": ""},
+            },
+        )
+        assert saved.json()["status"] == "verified"
+        assert (await client.post(path, json=body, headers=tenancy.a.headers)).status_code == 403
+        assert (await client.post(path, json={"to": "invalid"})).status_code == 422
+        send.assert_not_called()
+        for code in ("test_mail_rejected", "test_mail_failed"):
+            result = await client.post(path, json=body)
+            assert result.status_code == 502 and result.json()["error"]["code"] == code
+            assert result.json()["request_id"] == result.headers["x-request-id"]
+            assert "private details" not in result.text
+        accepted = await client.post(path, json=body)
+        assert accepted.status_code == 204 and send.call_count == 3
+        async with tenancy.admin.begin() as session:
+            events = await session.scalars(
+                select(PlatformAuditEvent).where(
+                    PlatformAuditEvent.user_id == admin.account_id,
+                    PlatformAuditEvent.action == "platform_test_mail_sent",
+                )
+            )
+            assert str(events.one().request_id) == accepted.headers["x-request-id"]
 
 
 async def test_assigning_a_number_points_its_webhooks_here(

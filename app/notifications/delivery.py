@@ -30,6 +30,7 @@ from app.identity.mail import send_smtp
 from app.integrations.resolver import TenantIntegrationResolver
 from app.notifications.models import OutboundMessage
 from app.platform.prices import text_segments
+from app.voice.telnyx import TelnyxCredentials
 from app.voice.usage import PaidBy, save_usage, text_row
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,8 @@ class _Claimed:
     lease: UUID
     messaging_service: str | None = None
     via: str = "sms"
+    provider: str = "twilio"
+    integration_id: UUID | None = None
 
 
 class MessageDelivery:
@@ -115,6 +118,8 @@ class MessageDelivery:
                 lease,
                 row.messaging_service,
                 row.via,
+                row.telephony_provider,
+                row.integration_id,
             )
 
     async def _send_email(self, message: _Claimed) -> None:
@@ -128,10 +133,14 @@ class MessageDelivery:
         except (smtplib.SMTPException, OSError):
             raise TransientProviderError() from None
 
-    async def _send_sms(self, message: _Claimed) -> tuple[str | None, PaidBy]:
-        """Hand a text to the phone service: its ID for the text when it gives one, and
-        whose account sent it."""
+    async def _twilio(
+        self, client: httpx.AsyncClient, message: _Claimed
+    ) -> tuple[httpx.Response, PaidBy]:
         connection = await self._resolver.active(message.tenant_id, "telephony")
+        if message.integration_id and (
+            connection is None or message.integration_id != connection.integration_id
+        ):
+            raise NotConfiguredError()
         paid_by: PaidBy = "platform"
         if connection is not None and connection.account_identifier:
             account = connection.account_identifier
@@ -158,24 +167,71 @@ class MessageDelivery:
             data["StatusCallback"] = (
                 f"{base}/webhooks/v1/twilio/{message.tenant_id}/messages/{message.id}/status"
             )
+        response = await client.post(
+            f"https://api.twilio.com/2010-04-01/Accounts/{account}/Messages.json",
+            data=data,
+            auth=httpx.BasicAuth(account, token),
+        )
+        return response, paid_by
+
+    async def _telnyx(
+        self, client: httpx.AsyncClient, message: _Claimed
+    ) -> tuple[httpx.Response, PaidBy]:
+        account = await TelnyxCredentials.for_line(
+            self._settings, self._resolver, message.tenant_id, message.integration_id
+        )
+        if not account or not message.sender:
+            raise NotConfiguredError()
+        url = "https://api.telnyx.com/v2/messages"
+        data: dict[str, object] = {
+            "from": message.sender,
+            "to": message.recipient,
+            "messaging_profile_id": account.messaging_profile_id,
+        }
+        if message.via == "whatsapp":
+            url += "/whatsapp"
+            data["type"] = "WHATSAPP"
+            data["whatsapp_message"] = {"type": "text", "text": {"body": message.body}}
+        else:
+            data["text"] = message.body
+        if base := self._settings.telephony_public_base_url:
+            data["webhook_url"] = (
+                f"{base}/webhooks/v1/telnyx/{message.tenant_id}/messages/{message.id}/status"
+            )
+        response = await client.post(
+            url,
+            json=data,
+            headers={**account.headers, "Idempotency-Key": str(message.id)},
+        )
+        return response, "clinic" if account.integration_id else "platform"
+
+    async def _send_sms(self, message: _Claimed) -> tuple[str | None, PaidBy]:
+        """Hand a text to the pinned provider and return its ID and the payer."""
+        send = {"twilio": self._twilio, "telnyx": self._telnyx}.get(message.provider)
+        if send is None:
+            raise NotConfiguredError()
         try:
             async with httpx.AsyncClient(
                 timeout=SMS_TIMEOUT_SECONDS, follow_redirects=False, transport=self._transport
             ) as client:
-                response = await client.post(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{account}/Messages.json",
-                    data=data,
-                    auth=httpx.BasicAuth(account, token),
-                )
+                response, paid_by = await send(client, message)
         except httpx.HTTPError:
             raise TransientProviderError() from None
         if response.status_code == 429:
             raise RateLimitedProviderError()
-        if response.status_code >= 500:
+        if response.status_code >= 500 or (
+            message.provider == "telnyx" and response.status_code == 409
+        ):
             raise TransientProviderError()
         if response.status_code not in {200, 201}:
             # Wrong number, a number that cannot receive texts, or rejected credentials.
             raise PermanentProviderError()
+        if message.provider == "telnyx":
+            try:
+                return str(UUID(response.json()["data"]["id"])), paid_by
+            except (ValueError, AttributeError, TypeError, KeyError):
+                # Reusing the message ID as the idempotency key makes a retry safe.
+                raise TransientProviderError() from None
         try:
             sid = str(response.json().get("sid") or "")
         except (ValueError, AttributeError):
@@ -219,7 +275,7 @@ class MessageDelivery:
                 # A delivery report may already have set it; it is the same text.
                 row.provider_message_id = row.provider_message_id or provider_id
                 if message.channel == "sms":
-                    # What the text costs, kept like every paid use (Twilio's own price
+                    # What the text costs, kept like every paid use (the provider's price
                     # replaces the list price once it is known). A row that cannot be
                     # kept never undoes "sent": that would send the text again.
                     try:
@@ -231,9 +287,13 @@ class MessageDelivery:
                                         message.tenant_id,
                                         "out",
                                         message.recipient,
-                                        text_segments(message.body),
+                                        1
+                                        if message.provider == "telnyx"
+                                        and message.via == "whatsapp"
+                                        else text_segments(message.body),
                                         row.provider_message_id,
                                         paid_by,
+                                        provider=message.provider,
                                     )
                                 ],
                             )
@@ -264,6 +324,8 @@ async def record_delivery(
     provider_message_id: str,
     status: str,
     error_code: str | None,
+    *,
+    provider: str = "twilio",
 ) -> None:
     """What the phone service said about one text. A report for a text it does not
     match (another ID), or one older than what is known, changes nothing."""
@@ -277,6 +339,7 @@ async def record_delivery(
                 OutboundMessage.tenant_id == tenant_id,
                 OutboundMessage.id == message_id,
                 OutboundMessage.channel == "sms",
+                OutboundMessage.telephony_provider == provider,
             )
             .with_for_update()
         )

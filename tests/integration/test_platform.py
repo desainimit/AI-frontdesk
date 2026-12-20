@@ -70,6 +70,31 @@ async def test_bootstrap_is_concurrent_idempotent_and_never_resets(tenancy: Tena
         assert len(audit) == 1 and audit[0].action == "super_admin_created"
 
 
+async def test_platform_accounts_include_memberships_and_session_counts(
+    tenancy: TenancyFixture,
+) -> None:
+    admin = await IdentityHarness(tenancy).admin()
+    app = create_app(tenancy.settings, redis_factory=lambda _: FakeDependency(), rate_limits=False)
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test/api/v1/") as client,
+    ):
+        path = "platform/accounts"
+        assert (await client.get(path, headers=tenancy.a.headers)).status_code == 403
+        response = await client.get(path, headers=admin.headers, params={"q": tenancy.a.email})
+        assert response.status_code == 200
+        (account,) = response.json()["items"]
+        assert account["id"] == str(tenancy.a.account_id)
+        assert account["active_sessions"] == 2
+        assert account["last_sign_in_at"] is not None
+        assert {item["tenant_id"] for item in account["memberships"]} == {
+            str(tenancy.a.tenant_id),
+            str(tenancy.b.tenant_id),
+        }
+        detail = await client.get(f"{path}/{tenancy.a.account_id}", headers=admin.headers)
+        assert detail.json() == account
+
+
 async def test_platform_administrator_signs_in_and_manages_workspaces(
     tenancy: TenancyFixture,
 ) -> None:

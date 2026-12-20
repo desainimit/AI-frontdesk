@@ -45,9 +45,9 @@ from app.voice.metrics import VoiceMetrics
 from app.voice.narration import narration
 from app.voice.pipeline import Speech, VoicePipeline
 from app.voice.stt.base import TranscriptionResult
+from app.voice.telephony import CallProvider
 from app.voice.tts.base import TTSError
 from app.voice.tts.delivery import CLEAR, GENTLE, NEUTRAL, WARM, Delivery, for_mood
-from app.voice.twilio import TwilioCredentials
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ class CallReceptionist:
         service: CallService,
         sessions: async_sessionmaker[AsyncSession],
         settings: Settings,
-        account: TwilioCredentials,
+        account: CallProvider,
         metrics: VoiceMetrics,
         summarizer: LLMProvider | None = None,
     ) -> None:
@@ -698,7 +698,7 @@ class CallReceptionist:
             return
         safety.transfer_target = target.name
         hooks = (
-            f"{self.settings.telephony_public_base_url}/webhooks/v1/twilio/"
+            f"{self.settings.telephony_public_base_url}/webhooks/v1/{self.account.provider}/"
             f"{self.session.tenant_id}/{self.session.conversation_id}"
         )
         try:

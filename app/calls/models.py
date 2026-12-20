@@ -22,6 +22,9 @@ from app.core.database.domain import TenantRecord
 class PhoneNumber(TenantRecord):
     __tablename__ = "phone_numbers"
     __table_args__ = (
+        CheckConstraint(
+            "telephony_provider IN ('twilio','telnyx')", name="telephony_provider_allowed"
+        ),
         UniqueConstraint("tenant_id", "id", name="uq_phone_numbers_tenant_id_id"),
         CheckConstraint("number ~ '^\\+[1-9][0-9]{7,14}$'", name="e164"),
         ForeignKeyConstraint(
@@ -30,7 +33,9 @@ class PhoneNumber(TenantRecord):
             name="fk_phone_numbers_integration",
         ),
         CheckConstraint(
-            "provider_number_sid IS NULL OR provider_number_sid ~ '^PN[0-9a-fA-F]{32}$'",
+            "provider_number_sid IS NULL OR "
+            "(telephony_provider = 'twilio' AND provider_number_sid ~ '^PN[0-9a-fA-F]{32}$') OR "
+            "(telephony_provider = 'telnyx' AND provider_number_sid ~ '^[0-9]{1,20}$')",
             name="provider_number_sid",
         ),
         # A released number keeps its row for the call history; the same number can then
@@ -70,6 +75,9 @@ class PhoneNumber(TenantRecord):
     )
     number: Mapped[str] = mapped_column(String(16))
     is_active: Mapped[bool] = mapped_column(default=True)
+    telephony_provider: Mapped[str] = mapped_column(
+        String(10), default="twilio", server_default="twilio"
+    )
     # Set when ownership was proven against the tenant's own provider connection.
     integration_id: Mapped[UUID | None]
     provider_number_sid: Mapped[str | None] = mapped_column(String(34))
@@ -85,6 +93,9 @@ class PhoneNumber(TenantRecord):
 class Call(TenantRecord):
     __tablename__ = "calls"
     __table_args__ = (
+        CheckConstraint(
+            "telephony_provider IN ('twilio','telnyx')", name="telephony_provider_allowed"
+        ),
         UniqueConstraint("tenant_id", "id", name="uq_calls_tenant_id_id"),
         ForeignKeyConstraint(
             ["tenant_id", "location_id"],
@@ -125,6 +136,9 @@ class Call(TenantRecord):
             name="integration_binding",
         ),
     )
+    telephony_provider: Mapped[str] = mapped_column(
+        String(10), default="twilio", server_default="twilio"
+    )
     # Provider binding pinned when the call was accepted; later events must match it.
     integration_id: Mapped[UUID | None]
     credential_version_id: Mapped[UUID | None]
@@ -139,8 +153,8 @@ class Call(TenantRecord):
     phone_number_id: Mapped[UUID]
     # The number the call came from, as the phone service reported it.
     caller_number: Mapped[str | None] = mapped_column(String(16))
-    provider_call_id: Mapped[str] = mapped_column(String(34), unique=True)
-    stream_sid: Mapped[str | None] = mapped_column(String(34))
+    provider_call_id: Mapped[str] = mapped_column(String(255), unique=True)
+    stream_sid: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(20), default="received")
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

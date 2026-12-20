@@ -1,6 +1,6 @@
 # Workspaces and provider connections
 
-These features are always on. Each clinic may connect its own Twilio, speech, AI-model and embeddings accounts; anything it has not connected is served by the platform account a platform administrator saved in platform settings (see [clinic settings and default data](settings.md)).
+These features are always on. Each clinic may connect its own Twilio, Telnyx, speech, AI-model and embeddings accounts; anything it has not connected is served by the platform account a platform administrator saved in platform settings (see [clinic settings and default data](settings.md)).
 
 Run `python -m app.setup` before starting the API and the worker. It applies every migration, provisions the restricted API and worker logins, and runs the optional Super Admin bootstrap. See [fresh installation](fresh-install.md).
 
@@ -38,7 +38,7 @@ Authorized members use `/api/v1/...`; an MFA-verified platform administrator act
 | `POST /integrations/{id}/activate-version` | Promote a version verified within the last hour. |
 | `POST /integrations/{id}/disconnect` | Erase every stored secret for the connection and stop routing its numbers. |
 | `POST /api/v1/platform/tenants/{tenant_id}/integrations/{id}/use-platform` | Super admin only: clear the clinic override and restore the platform account, including revoked connections. Requires the current `revision`. |
-| `GET` / `POST /integrations/{id}/phone-numbers` | List numbers owned by the connected Twilio account; bind one. |
+| `GET` / `POST /integrations/{id}/phone-numbers` | List numbers owned by the connected phone account; bind one. |
 | `GET /tenants/current/readiness`, `POST /tenants/current/activate`, `POST /tenants/current/deactivate` | Readiness checks and the live switch (platform: `/readiness`, `/activate`, `/deactivate` under the tenant path). |
 
 Supported connections:
@@ -46,12 +46,13 @@ Supported connections:
 | Purpose | Provider | Secrets | Configuration |
 | --- | --- | --- | --- |
 | `telephony` | `twilio` | `auth_token`; optional `api_key_sid` + `api_key_secret` for REST | `account_identifier` (Account SID) |
+| `telephony` (slot `telnyx`) | `telnyx` | `api_key` and `public_key` | `account_identifier` (user UUID), `texml_application_id`, `messaging_profile_id` |
 | `stt` | `deepgram`, `azure_speech` | `api_key` / `speech_key` | model and language / region and language |
 | `tts` | `elevenlabs`, `azure_speech` | `api_key` / `speech_key` | model and voice / region and voices |
 | `llm` | `gemini`, `openrouter` | `api_key` | `model`, limited to the allowed AI models in platform settings; optional `thinking_level` |
 | `embeddings` | `gemini`, `openrouter` | `api_key` | `gemini-embedding-2` or `openai/text-embedding-3-small`, both at 1536 dimensions to match the index |
 
-There is one connection per purpose; speech has no separate fallback slot.
+Telephony accepts Twilio in `primary` and Telnyx in `telnyx` simultaneously. See [Telephony](telephony.md) for routing and callback setup. Speech has no separate fallback slot.
 
 Behaviour to rely on:
 
@@ -64,14 +65,14 @@ Behaviour to rely on:
 - In the platform clinic page, **Use platform account** erases all active, pending and retained credentials, clears the clinic account ID and configuration, and restores platform defaults. The connection ID, version history and audit records remain. Reconnecting the clinic's own account uses the same slot with a newer revision.
 - Apply migration `0010_integration_platform_reset` before running the updated API (`python -m app.setup`). It adds the explicit connection status without expanding database role grants.
 - Switching phone service disables numbers bound to the clinic account. Assign a number owned by the platform account under Platform settings; numbers are never transferred between provider accounts by clearing credentials. Readiness still blocks if the platform connection or an assigned platform number is missing.
-- A phone number is bound only after the provider confirms the connected account owns it. The response gives the two webhook URLs to set on the number in Twilio. Nothing is purchased or reconfigured at the provider.
+- A phone number is bound only after the provider confirms the connected account owns it. The response gives voice, call status and message webhook URLs. Nothing is purchased or reconfigured at the provider.
 
 ## How calls use tenant credentials
 
-- An incoming webhook selects a candidate tenant from the destination number, then must carry a valid signature and a matching `AccountSid` from that tenant's Twilio account: its own connection, or the platform account when it has none. Only then is the tenant established.
+- The destination number selects a candidate tenant and carrier. The carrier signature and account or messaging profile must match before processing.
 - The call row records the connection and credential version it was accepted on. Later status callbacks, the media stream and transfers must authenticate against that same connection.
 - Speech, AI-model and embeddings providers are resolved from the call's or job's tenant at the time of use. Circuit breakers are kept per connection, so one tenant's provider failures do not open another tenant's circuit.
-- Each provider is the tenant's own verified connection when it has one, otherwise the platform account from the environment. Another tenant's connection is never used. With neither, the call or job fails (`integration_unavailable`) before the caller hears anything.
+- Each provider is the tenant's own verified connection when it has one, otherwise the platform account saved in settings. Another tenant's connection is never used. With neither, the call or job fails (`integration_unavailable`) before the caller hears anything.
 - `service_state` is separate from `is_active`. A workspace in `setup` can be administered but receives no calls. `activate` recomputes readiness in the same transaction that flips the state.
 
 ## Not covered here

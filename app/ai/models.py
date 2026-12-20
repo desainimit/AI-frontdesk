@@ -127,7 +127,7 @@ class CallUsage(IdentityMixin, Base):
     paid_by: Mapped[str] = mapped_column(String(8), default="platform", server_default="platform")
     source: Mapped[str] = mapped_column(String(10), default="measured", server_default="measured")
     # The provider's own ID for the use (a Twilio CallSid, StreamSid or MessageSid).
-    ref: Mapped[str | None] = mapped_column(String(60))
+    ref: Mapped[str | None] = mapped_column(String(255))
     # When to read the provider's price again; empty once read or given up.
     check_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     checks: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")

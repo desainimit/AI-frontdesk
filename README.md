@@ -11,12 +11,12 @@ it is updated as each phase lands.
 | Process | Command | Purpose |
 | --- | --- | --- |
 | Setup job | `python -m app.setup` | Applies migrations, provisions the restricted database logins and creates the first super admin. Safe to run again. |
-| API | `uvicorn app.main:create_app --factory` | HTTP API, Twilio webhooks, the call media stream, and the receptionist's replies to calls and text messages. |
+| API | `uvicorn app.main:create_app --factory` | HTTP API, Twilio and Telnyx webhooks, the call media stream, and the receptionist's replies to calls and text messages. |
 | Worker | `python -m app.worker` | Every background queue: messages to patients, calendar sync, account email, post-call reports, knowledge ingestion and transcript retention. |
 
 The AI model and knowledge search use Gemini models (directly from Google, or through
 OpenRouter). Speech uses Deepgram and ElevenLabs (Azure is an alternative for both).
-Telephony is Twilio.
+Twilio remains the default. [Configure Telnyx](docs/telephony.md) alongside it and choose the main number for new messages.
 
 ## Requirements
 

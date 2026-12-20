@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 PLATFORM_PURPOSES = (
     Purpose.EMAIL,
     Purpose.TELEPHONY,
+    Purpose.TELEPHONY_TELNYX,
     Purpose.STT,
     Purpose.TTS,
     Purpose.LLM,
@@ -102,6 +103,11 @@ class MailNotReadyError(ApplicationError):
 class TestMailFailedError(ApplicationError):
     status_code = 502
     code = "test_mail_failed"
+    public_message = "The mail server did not confirm acceptance of the test message."
+
+
+class TestMailRejectedError(TestMailFailedError):
+    code = "test_mail_rejected"
     public_message = "The email server did not accept the test message."
 
 
@@ -224,6 +230,14 @@ def platform_values(
         elif row.provider == "twilio":
             values["twilio_account_sid"] = row.account_identifier or ""
             values["twilio_auth_token"] = SecretStr(secrets["auth_token"])
+        elif row.provider == "telnyx":
+            values.update(
+                telnyx_account_id=row.account_identifier,
+                telnyx_api_key=SecretStr(secrets["api_key"]),
+                telnyx_public_key=secrets["public_key"],
+                telnyx_texml_application_id=config["texml_application_id"],
+                telnyx_messaging_profile_id=config["messaging_profile_id"],
+            )
         elif row.provider == "deepgram":
             values.update(
                 stt_provider="deepgram",
@@ -507,7 +521,14 @@ class PlatformConnectionService:
         }
         try:
             await asyncio.to_thread(send_smtp, self._settings, payload, str(uuid4()))
-        except (smtplib.SMTPException, OSError):
+        except OSError as failure:
+            # SMTP exceptions can include addresses and credentials. Log only the category.
+            logger.warning("test_mail_failed", extra={"error_type": type(failure).__name__})
+            if isinstance(
+                failure,
+                (smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError),
+            ):
+                raise TestMailRejectedError() from None
             raise TestMailFailedError() from None
         async with self._sessions.begin() as session:
             await platform_scope(session, context)

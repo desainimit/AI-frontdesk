@@ -85,9 +85,9 @@ class TenantReadinessService:
         }
 
         def connection(
-            key: str, purpose: Purpose, label: str, platform_configured: bool
+            key: str, purpose: Purpose, label: str, platform_configured: bool, slot: str = "primary"
         ) -> ReadinessCheck:
-            row = integrations.get((purpose, "primary"))
+            row = integrations.get((purpose, slot))
             if row is not None and row.status == "verified" and row.active_version_id:
                 return _ready(key)
             if row is None and platform_configured:
@@ -138,25 +138,33 @@ class TenantReadinessService:
                 "Ask the platform operator to enable telephony.",
             )
         )
-        telephony = connection(
-            "telephony_connection",
-            Purpose.TELEPHONY,
-            "phone service",
-            settings.platform_twilio,
+        line = await session.scalar(
+            select(PhoneNumber)
+            .where(PhoneNumber.tenant_id == tenant_id, PhoneNumber.is_active.is_(True))
+            .order_by(PhoneNumber.is_main.desc(), PhoneNumber.created_at)
+            .limit(1)
         )
-        checks.append(telephony)
-        row = integrations.get((Purpose.TELEPHONY, "primary"))
-        number = select(PhoneNumber.id).where(
-            PhoneNumber.tenant_id == tenant_id, PhoneNumber.is_active.is_(True)
+        telnyx = (
+            line.telephony_provider == "telnyx"
+            if line
+            else ((Purpose.TELEPHONY, "telnyx") in integrations or settings.platform_telnyx)
+            and (Purpose.TELEPHONY, "primary") not in integrations
+            and not settings.platform_twilio
         )
-        if row is not None:
-            # A number proven against another account must not route to this connection.
-            number = number.where(PhoneNumber.integration_id == row.id)
-        else:
-            number = number.where(PhoneNumber.integration_id.is_(None))
+        slot = "telnyx" if telnyx else "primary"
+        checks.append(
+            connection(
+                "telephony_connection",
+                Purpose.TELEPHONY,
+                "phone service",
+                settings.platform_telnyx if telnyx else settings.platform_twilio,
+                slot,
+            )
+        )
+        row = integrations.get((Purpose.TELEPHONY, slot))
         checks.append(
             _ready("phone_number")
-            if await session.scalar(number.limit(1))
+            if line and line.integration_id == (row.id if row else None)
             else _blocking(
                 "phone_number",
                 "No active phone number is bound to the phone service connection.",

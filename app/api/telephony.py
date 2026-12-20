@@ -4,13 +4,13 @@ import logging
 import re
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from time import monotonic
 from typing import Any, Literal
 from urllib.parse import parse_qsl
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import (
     APIRouter,
@@ -37,10 +37,10 @@ from app.ai.llm.gateway import (
     breaker_for,
 )
 from app.ai.memory import CallerHistory
-from app.ai.runtime import AssistantRuntime
 from app.ai.session import Session
 from app.ai.tools.toolbox import build_tools
 from app.ai.wording import spoken
+from app.api.telnyx_messages import router as telnyx_messages
 from app.api.tenancy import Context, Cursor, DatabaseDependency, Limit, Since, Until
 from app.calls.access import CallPatientAccess, IssuePatientAccess, PatientAccessCode
 from app.calls.numbers import Line
@@ -69,10 +69,8 @@ from app.integrations.resolver import (
 from app.knowledge.digest import clinic_knowledge, quick_lookup
 from app.languages import family, known
 from app.languages import language as registry_language
-from app.messaging.recovery import answer_soon
-from app.messaging.service import InboundTexts
 from app.notifications.delivery import record_delivery
-from app.platform.prices import text_segments
+from app.notifications.inbound import E164, TEXTS_PER_SENDER_PER_MINUTE, receive_text
 from app.postcall.schemas import PostCallInput
 from app.safety.classifier import LLMSafetyClassifier
 from app.safety.engine import SafetyEngine
@@ -99,32 +97,32 @@ from app.voice.prepare import CallPrep, CallPreparations
 from app.voice.processors.interruption import InterruptionConfig
 from app.voice.receptionist import CallReceptionist
 from app.voice.stt.base import SpeechToTextProvider
+from app.voice.telephony import CallProvider
+from app.voice.telnyx import CALL_ID, TelnyxCredentials
 from app.voice.tts.base import TextToSpeechProvider, TTSError
 from app.voice.twilio import (
     TwilioCredentials,
     decode_audio,
     matching_credentials,
     parse_message,
-    stream_token_valid,
-    twiml,
 )
 from app.voice.usage import (
+    FIRST_CHECK_AFTER,
     record_call_usage,
     record_line,
     record_usage,
     start_metering,
-    text_row,
+    usage_row,
 )
 
 # Twilio's mark on a WhatsApp number ("whatsapp:+919812345678").
 WHATSAPP = "whatsapp:"
 
 router = APIRouter(tags=["telephony"])
+router.include_router(telnyx_messages)
 logger = logging.getLogger(__name__)
 
 WEBHOOK_REQUESTS_PER_CALL_PER_MINUTE = 60
-TEXTS_PER_SENDER_PER_MINUTE = 20
-E164 = r"\+[1-9][0-9]{7,14}"
 # A stream with no audio for this long is closed; a call never runs longer than the cap.
 IDLE_SECONDS = 30
 MAX_CALL_SECONDS = 600
@@ -229,7 +227,7 @@ async def call_candidates(
     if resolver is None:
         return platform
     binding = await service.binding(tenant_id, call_id)
-    if binding is None:
+    if binding is None or binding.provider != "twilio":
         return []
     if binding.integration_id is None or binding.credential_version_id is None:
         return platform  # The call was opened on the platform account.
@@ -274,7 +272,76 @@ async def read_form(request: Request) -> dict[str, str]:
     params = dict(pairs)
     if len(params) != len(pairs):
         raise HTTPException(400, "Duplicate webhook fields")
+    if request.url.path.startswith("/webhooks/v1/telnyx/"):
+        request.state.texml_body = bytes(body)
     return params
+
+
+async def telnyx_candidates(
+    app: FastAPI, service: CallService, tenant_id: UUID, call_id: UUID
+) -> list[TelnyxCredentials]:
+    binding = await service.binding(tenant_id, call_id)
+    if not binding or binding.provider != "telnyx" or not binding.provider_call_id:
+        return []
+    settings: Settings = app.state.settings
+    accounts: list[TelnyxCredentials] = []
+    if binding.integration_id is None:
+        if settings.platform_telnyx:
+            accounts.append(TelnyxCredentials.from_settings(settings))
+    elif binding.credential_version_id and (resolver := tenant_resolver(app)):
+        accounts = [
+            TelnyxCredentials.from_connection(item)
+            for item in await resolver.for_call(
+                tenant_id, binding.integration_id, binding.credential_version_id
+            )
+        ]
+    return [replace(account, bound_sid=binding.provider_call_id) for account in accounts]
+
+
+async def verify_texml(
+    request: Request,
+    params: dict[str, str],
+    candidates: list[TelnyxCredentials],
+) -> TelnyxCredentials:
+    sid = params.get("CallSid", "")
+    for account in candidates:
+        if not account.valid_signature(request.headers, request.state.texml_body):
+            continue
+        if (
+            not CALL_ID.fullmatch(sid)
+            or params.get("AccountSid", "").lower() != account.account_id.lower()
+            or params.get("ConnectionId", account.texml_application_id)
+            != account.texml_application_id
+        ):
+            break
+        await enforce_rate_limit(
+            request.app.state.resources.redis,
+            enabled=request.app.state.rate_limits,
+            scope="telnyx_webhook",
+            identity=f"{account.account_id}:{sid}",
+            limit=WEBHOOK_REQUESTS_PER_CALL_PER_MINUTE,
+        )
+        return account
+    raise HTTPException(403, "Invalid provider signature or account")
+
+
+async def verified_call(
+    request: Request, service: CallService, tenant_id: UUID, call_id: UUID, params: dict[str, str]
+) -> CallProvider:
+    if hasattr(request.state, "texml_body"):
+        account = await verify_texml(
+            request, params, await telnyx_candidates(request.app, service, tenant_id, call_id)
+        )
+        # Ed25519 covers the form, not the callback path. Bind every action to its call.
+        whisper = request.url.path.endswith("/whisper")
+        if account.bound_sid != params.get("ParentCallSid" if whisper else "CallSid"):
+            raise HTTPException(403, "Invalid call binding")
+        if request.url.path.endswith("/transfer-result") and "DialCallStatus" not in params:
+            raise HTTPException(400, "Missing transfer result")
+        return account
+    return await authenticate_form(
+        request, params, await call_candidates(request.app, service, tenant_id, call_id)
+    )
 
 
 async def authenticate_form(
@@ -319,9 +386,22 @@ async def authenticate_form(
 
 async def authenticate_for_number(
     request: Request, service: CallService, params: dict[str, str], *, text: bool = False
-) -> TwilioCredentials:
+) -> CallProvider:
     """Authenticate a webhook routed by destination number."""
     app: FastAPI = request.app
+    if hasattr(request.state, "texml_body"):
+        destination = params.get("To", "")
+        if not re.fullmatch(E164, destination):
+            raise HTTPException(400, "Invalid destination")
+        binding = await service.number_binding(destination, "telnyx")
+        if binding is None:
+            raise HTTPException(403, "Invalid provider account")
+        account = await TelnyxCredentials.for_line(
+            app.state.settings, tenant_resolver(app), *binding
+        )
+        if account is None:
+            raise HTTPException(403, "Invalid provider account")
+        return await verify_texml(request, params, [account])
     tenant_id: UUID | None = None
     number = params.get("To", "").removeprefix(WHATSAPP)
     if tenant_resolver(app) is not None and re.fullmatch(r"\+[1-9][0-9]{7,14}", number):
@@ -339,6 +419,7 @@ async def authenticate_for_number(
     )
 
 
+@router.post("/webhooks/v1/telnyx/incoming", response_class=Response)
 @router.post("/webhooks/v1/twilio/incoming", response_class=Response)
 async def incoming(request: Request, database: DatabaseDependency) -> Response:
     params = await read_form(request)
@@ -346,13 +427,20 @@ async def incoming(request: Request, database: DatabaseDependency) -> Response:
     credentials = await authenticate_for_number(request, service, params)
     if not re.fullmatch(r"\+[1-9][0-9]{7,14}", params.get("To", "")):
         raise HTTPException(400, "Invalid destination")
+    if credentials.provider == "telnyx" and (
+        "ConnectionId" not in params
+        or "StreamEvent" in params
+        or "DialCallStatus" in params
+        or params.get("CallStatus", "in-progress") not in {"ringing", "in-progress", "initiated"}
+    ):
+        raise HTTPException(400, "Invalid inbound call")
     caller = params.get("From", "")
     caller_number = caller if re.fullmatch(r"\+[1-9][0-9]{7,14}", caller) else None
     context = await service.receive(
         params["To"],
         params["CallSid"],
         UUID(request.state.request_id),
-        CallBinding(credentials.integration_id, credentials.version_id),
+        CallBinding(credentials.integration_id, credentials.version_id, credentials.provider),
         # A withheld or malformed caller ID is simply not kept.
         caller_number,
     )
@@ -361,7 +449,7 @@ async def incoming(request: Request, database: DatabaseDependency) -> Response:
         context.call_id, lambda: prepare_call(request.app, service, context, caller_number)
     )
     return Response(
-        twiml(request.app.state.settings, context, credentials),
+        credentials.instructions(request.app.state.settings, context),
         media_type="application/xml",
         headers={"Cache-Control": "no-store"},
     )
@@ -382,34 +470,26 @@ async def incoming_text(request: Request, database: DatabaseDependency) -> Respo
     to, sender = to.removeprefix(WHATSAPP), sender.removeprefix(WHATSAPP)
     if not re.fullmatch(E164, to) or not re.fullmatch(E164, sender):
         raise HTTPException(400, "Invalid number")
-    tenant_id = await service.tenant_for_number(to)
-    if tenant_id is None:
+    binding = await service.number_binding(to, "twilio")
+    if binding is None:
         raise HTTPException(404, "Unknown number")
-    received = await InboundTexts(database.session_factory).receive(
-        tenant_id, to, sender, params.get("Body", ""), params["MessageSid"], via
-    )
-    # Twilio bills a text received too, by segment; a repeat delivery is kept once.
+    tenant_id, integration_id = binding
+    if credentials.integration_id != integration_id:
+        raise HTTPException(403, "Invalid provider account")
     segments = params.get("NumSegments", "")
-    await record_usage(
-        database.session_factory,
+    await receive_text(
+        request.app,
+        database,
         tenant_id,
-        [
-            text_row(
-                tenant_id,
-                "in",
-                to,
-                int(segments) if segments.isdigit() else text_segments(params.get("Body", "")),
-                params["MessageSid"],
-                "clinic" if credentials.integration_id else "platform",
-            )
-        ],
+        to,
+        sender,
+        params.get("Body", ""),
+        params["MessageSid"],
+        via,
+        provider="twilio",
+        integration_id=credentials.integration_id,
+        segments=int(segments) if segments.isdigit() else None,
     )
-    assistant = getattr(request.app.state, "assistant", None)
-    if received.answer and isinstance(assistant, AssistantRuntime):
-        pending: set[asyncio.Task[None]] = request.app.state.text_turns
-        task = asyncio.create_task(answer_soon(assistant, tenant_id, received.conversation_id))
-        pending.add(task)
-        task.add_done_callback(pending.discard)
     # Nothing is said in the response itself.
     return Response(
         '<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
@@ -453,15 +533,17 @@ async def text_status(
     return Response(status_code=204)
 
 
+@router.post("/webhooks/v1/telnyx/{tenant_id}/{call_id}/status", status_code=204)
 @router.post("/webhooks/v1/twilio/{tenant_id}/{call_id}/status", status_code=204)
 async def stream_status(
     tenant_id: UUID, call_id: UUID, request: Request, database: DatabaseDependency
 ) -> Response:
     params = await read_form(request)
     service = CallService(database.session_factory)
-    await authenticate_form(
-        request, params, await call_candidates(request.app, service, tenant_id, call_id)
-    )
+    account = await verified_call(request, service, tenant_id, call_id, params)
+    stream_id = params.get("StreamSid") if account.provider == "telnyx" else None
+    if account.provider == "telnyx" and not stream_id:
+        raise HTTPException(400, "Missing stream identifier")
     event = params.get("StreamEvent")
     if event not in {"stream-started", "stream-stopped", "stream-error"}:
         raise HTTPException(400, "Invalid stream event")
@@ -471,6 +553,7 @@ async def stream_status(
             "failed" if event == "stream-error" else "completed",
             # Spelled like every other ending ("stream_stopped"), not as Twilio does.
             event.replace("-", "_"),
+            expected_stream_id=stream_id,
         )
     return Response(status_code=204)
 
@@ -496,6 +579,7 @@ def conversation_store_for(app: FastAPI, settings: Settings) -> ConversationStat
     return app.state.conversation_store or build_conversation_store(settings, redis)
 
 
+@router.post("/webhooks/v1/telnyx/{tenant_id}/{call_id}/whisper", response_class=Response)
 @router.post("/webhooks/v1/twilio/{tenant_id}/{call_id}/whisper", response_class=Response)
 async def transfer_whisper(
     tenant_id: UUID, call_id: UUID, request: Request, database: DatabaseDependency
@@ -503,9 +587,7 @@ async def transfer_whisper(
     """Played to the staff member who answers a transfer; the caller hears ringing."""
     params = await read_form(request)
     service = CallService(database.session_factory)
-    await authenticate_form(
-        request, params, await call_candidates(request.app, service, tenant_id, call_id)
-    )
+    await verified_call(request, service, tenant_id, call_id, params)
     settings: Settings = request.app.state.settings
     state = await conversation_store_for(request.app, settings).get(tenant_id, call_id)
     return Response(
@@ -515,6 +597,7 @@ async def transfer_whisper(
     )
 
 
+@router.post("/webhooks/v1/telnyx/{tenant_id}/{call_id}/transfer-result", response_class=Response)
 @router.post("/webhooks/v1/twilio/{tenant_id}/{call_id}/transfer-result", response_class=Response)
 async def transfer_result(
     tenant_id: UUID, call_id: UUID, request: Request, database: DatabaseDependency
@@ -523,12 +606,35 @@ async def transfer_result(
     back to the receptionist, which already left the request with the team."""
     params = await read_form(request)
     service = CallService(database.session_factory)
-    credentials = await authenticate_form(
-        request, params, await call_candidates(request.app, service, tenant_id, call_id)
-    )
+    credentials = await verified_call(request, service, tenant_id, call_id, params)
     settings: Settings = request.app.state.settings
     status = params.get("DialCallStatus", "")
     headers = {"Cache-Control": "no-store"}
+    if credentials.provider == "telnyx" and status == "completed":
+        leg = params.get("DialCallSid", "")
+        duration = params.get("DialCallDuration", "")
+        if (
+            CALL_ID.fullmatch(leg)
+            and leg != params["CallSid"]
+            and re.fullmatch("[0-9]{1,6}", duration)
+        ):
+            await record_usage(
+                service.sessions,
+                tenant_id,
+                [
+                    usage_row(
+                        tenant_id,
+                        call_id,
+                        "phone",
+                        "telnyx:transfer",
+                        float((int(duration) + 59) // 60),
+                        paid_by="clinic" if credentials.integration_id else "platform",
+                        source="estimate",
+                        ref=leg,
+                        check_after=datetime.now(UTC) + FIRST_CHECK_AFTER,
+                    )
+                ],
+            )
     if status == "completed":
         return Response(
             '<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>',
@@ -554,18 +660,25 @@ async def transfer_result(
     await store.save(state, CONVERSATION_TTL_SECONDS)
     context = CallContext(tenant_id, call_id, params["CallSid"], UUID(request.state.request_id))
     return Response(
-        twiml(settings, context, credentials, resume=True),
+        credentials.instructions(settings, context, resume=True),
         media_type="application/xml",
         headers=headers,
     )
 
 
+@router.post("/webhooks/v1/telnyx/status", status_code=204)
 @router.post("/webhooks/v1/twilio/status", status_code=204)
 async def call_status(request: Request, database: DatabaseDependency) -> Response:
     params = await read_form(request)
     service = CallService(database.session_factory)
     credentials = await authenticate_for_number(request, service, params)
     status = params.get("CallStatus", "")
+    if credentials.provider == "telnyx":
+        status = {"initiated": "queued", "answered": "in-progress", "cancelled": "canceled"}.get(
+            status, status
+        )
+        if status == "completed" and params.get("ErrorCode"):
+            status = "failed"
     if status not in {
         "queued",
         "ringing",
@@ -577,10 +690,11 @@ async def call_status(request: Request, database: DatabaseDependency) -> Respons
         "canceled",
     }:
         raise HTTPException(400, "Invalid call status")
-    if status == "completed" and params.get("CallDuration", "").isdigit():
-        # Twilio's own length of the call: what its line is billed by.
-        tenant_id = await service.tenant_for_number(params.get("To", ""))
-        if tenant_id is not None:
+    if status == "completed" and re.fullmatch("[0-9]{1,6}", params.get("CallDuration", "")):
+        # The carrier's own length of the call: what its line is billed by.
+        target = await service.number_binding(params.get("To", ""), credentials.provider)
+        if target is not None and target[1] == credentials.integration_id:
+            tenant_id = target[0]
             await record_line(
                 service.sessions,
                 tenant_id,
@@ -588,6 +702,7 @@ async def call_status(request: Request, database: DatabaseDependency) -> Respons
                 params["CallSid"],
                 float(params["CallDuration"]),
                 "clinic" if credentials.integration_id else "platform",
+                credentials.provider,
             )
     if status in {"completed", "busy", "failed", "no-answer", "canceled"}:
         try:
@@ -597,6 +712,7 @@ async def call_status(request: Request, database: DatabaseDependency) -> Respons
                 status,
                 UUID(request.state.request_id),
                 credentials.integration_id,
+                credentials.provider,
             )
         except NotFoundError:
             # A call this service never answered (the number pointed elsewhere, or the
@@ -858,7 +974,7 @@ async def run_media(
     settings: Settings,
     tenant_id: UUID,
     call_id: UUID,
-    credentials: TwilioCredentials | None = None,
+    credentials: CallProvider | None = None,
 ) -> None:
     # The account that authenticated this stream: the tenant's own, or the platform's.
     account = credentials or TwilioCredentials.from_settings(settings)
@@ -882,32 +998,16 @@ async def run_media(
     try:
         async with asyncio.timeout(10):
             connected = parse_message(await socket.receive_text())
-            if connected.get("event") != "connected" or connected.get("protocol") != "Call":
-                raise ValueError("Invalid connection")
-            message = parse_message(await socket.receive_text())
-            start = message.get("start", {})
-            stream_sid = start.get("streamSid", "")
-            sid = start.get("callSid", "")
-            candidate = CallContext(tenant_id, call_id, sid, uuid4())
-            if (
-                message.get("event") != "start"
-                or not re.fullmatch(r"MZ[0-9a-fA-F]{32}", stream_sid)
-                or not re.fullmatch(r"CA[0-9a-fA-F]{32}", sid)
-                or message.get("streamSid") != stream_sid
-                or start.get("accountSid") != account.account_sid
-                or start.get("mediaFormat")
-                != {"encoding": "audio/x-mulaw", "sampleRate": 8000, "channels": 1}
-                or start.get("tracks") != ["inbound"]
-                or not stream_token_valid(
-                    settings,
-                    candidate,
-                    start.get("customParameters", {}).get("token", ""),
-                    account,
-                )
-            ):
-                raise ValueError("Invalid stream binding")
-            # A transfer nobody answered comes back as a second stream on the same call.
-            resuming = start.get("customParameters", {}).get("resume") == "1"
+            stream = account.start_stream(
+                settings,
+                tenant_id,
+                call_id,
+                connected,
+                parse_message(await socket.receive_text()),
+                socket.scope["path"],
+            )
+            candidate, stream_sid, resuming = stream.call, stream.stream_id, stream.resume
+            sid = candidate.provider_call_id
             opened_at = monotonic()
             caller_number, prepared = await asyncio.gather(
                 (service.resume if resuming else service.start)(candidate, stream_sid),
@@ -1029,7 +1129,7 @@ async def run_media(
 
         async def send_frame(msg: dict[str, Any]) -> None:
             async with asyncio.timeout(5):
-                await socket.send_json(msg)
+                await socket.send_json(account.outbound(msg))
 
         pipeline = VoicePipeline(
             stream_sid=stream_sid,
@@ -1054,7 +1154,7 @@ async def run_media(
             ),
         )
         receptionist.pipeline = pipeline
-        previous_sequence = int(message["sequenceNumber"])
+        previous_sequence = stream.sequence
         greeting: asyncio.Task[None] | None = None
         try:
             await pipeline.start()
@@ -1107,17 +1207,17 @@ async def run_media(
                 while True:
                     async with asyncio.timeout(IDLE_SECONDS):
                         message = parse_message(await socket.receive_text())
-                    sequence = int(message["sequenceNumber"])
-                    if message.get("streamSid") != stream_sid or sequence <= previous_sequence:
+                    sequence, event = account.inbound(stream, message)
+                    if account.provider == "telnyx":
+                        if event == "media":
+                            if sequence <= previous_sequence:
+                                continue
+                            previous_sequence = sequence
+                    elif sequence <= previous_sequence:
                         raise ValueError("Invalid stream sequence")
-                    previous_sequence = sequence
-                    event = message["event"]
+                    else:
+                        previous_sequence = sequence
                     if event == "stop":
-                        stop = message.get("stop", {})
-                        if stop.get("callSid") != context.provider_call_id or (
-                            stop.get("accountSid") != account.account_sid
-                        ):
-                            raise ValueError("Invalid stop binding")
                         status = "completed"
                         reason = (
                             "human_transfer"
@@ -1263,6 +1363,8 @@ async def run_media(
             await socket.close(code=1000 if status == "completed" else 1008)
 
 
+@router.websocket("/webhooks/v1/telnyx/{tenant_id}/{call_id}/resume")
+@router.websocket("/webhooks/v1/telnyx/{tenant_id}/{call_id}/media")
 @router.websocket("/webhooks/v1/twilio/{tenant_id}/{call_id}/media")
 async def media(socket: WebSocket, tenant_id: UUID, call_id: UUID) -> None:
     settings: Settings = socket.app.state.settings
@@ -1272,8 +1374,25 @@ async def media(socket: WebSocket, tenant_id: UUID, call_id: UUID) -> None:
         return
     service = CallService(database.session_factory)
     signature = socket.headers.get("x-twilio-signature", "")
-    credentials: TwilioCredentials | None = None
-    if not socket.url.query and signature and settings.telephony_ready:
+    credentials: CallProvider | None = None
+    if socket.url.path.startswith("/webhooks/v1/telnyx/"):
+        if (
+            not socket.url.query
+            and settings.telephony_ready
+            and socket.headers.get("telnyx-signature-ed25519")
+        ):
+            url = (
+                settings.telephony_public_base_url.replace("https://", "wss://", 1)
+                + socket.url.path
+            )
+            try:
+                for candidate in await telnyx_candidates(socket.app, service, tenant_id, call_id):
+                    if candidate.valid_signature(socket.headers, url.encode()):
+                        credentials = candidate
+                        break
+            except (SQLAlchemyError, ApplicationError):
+                credentials = None
+    elif not socket.url.query and signature and settings.telephony_ready:
         try:
             # The path only selects the call; its stored binding decides which account
             # may sign, so a number reassigned later cannot adopt this stream.

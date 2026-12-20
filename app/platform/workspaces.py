@@ -36,7 +36,7 @@ from app.integrations.verifiers import ProviderNumber
 from app.locations.models import Location
 from app.platform.defaults import product_defaults
 from app.platform.models import PlatformAuditEvent, WorkspaceCreation
-from app.platform.phones import PlatformPhoneService
+from app.platform.phones import PhoneProvider, PlatformPhoneService
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 from app.platform.templates import template_defaults
 from app.rbac.service import seed_roles
@@ -72,6 +72,7 @@ class NewWorkspace(BaseModel):
     owner: Owner
     # A number on the platform's phone account for the AI receptionist to answer.
     phone_number: str | None = Field(default=None, pattern=r"^\+[1-9][0-9]{7,14}$")
+    phone_provider: PhoneProvider = "twilio"
     send_invitation: bool = True
     # Start taking calls straight away, when everything needed is in place.
     go_live: bool = False
@@ -197,6 +198,9 @@ class WorkspaceService:
         require_platform_permission(context, PlatformPermission.TENANT_CREATE)
         key_digest = _key_digest(key)
         payload = command.model_dump(mode="json")
+        if command.phone_provider == "twilio":
+            # Existing idempotency keys predate the provider field.
+            payload.pop("phone_provider")
         if command.business_type == BusinessType.CLINIC:
             # Keep retries compatible with keys issued before industries were introduced.
             payload.pop("business_type")
@@ -213,7 +217,7 @@ class WorkspaceService:
         number: ProviderNumber | None = None
         if command.phone_number is not None and not await self._exists(context, key_digest):
             try:
-                number = await self._phones.prove(command.phone_number)
+                number = await self._phones.prove(command.phone_number, command.phone_provider)
             except ApplicationError as problem:
                 warnings.append(Warning(step="phone_number", message=problem.public_message))
 
@@ -329,7 +333,9 @@ class WorkspaceService:
             if number is not None:
                 try:
                     async with session.begin_nested():
-                        await self._phones.attach(session, tenant_id, number)
+                        await self._phones.attach(
+                            session, tenant_id, number, command.phone_provider
+                        )
                 except ApplicationError as problem:
                     number = None
                     warnings.append(Warning(step="phone_number", message=problem.public_message))
@@ -365,7 +371,9 @@ class WorkspaceService:
             await session.flush()
 
         # After the clinic is saved: point the number here, and go live if asked.
-        if number is not None and not await self._phones.point_webhooks(number.sid):
+        if number is not None and not await self._phones.point_webhooks(
+            number.sid, command.phone_provider
+        ):
             warnings.append(
                 Warning(
                     step="phone_number",
