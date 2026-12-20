@@ -116,8 +116,12 @@ def test_every_workspace_route_has_an_explicit_decision_for_visiting_administrat
 
 
 def test_missing_and_malformed_credentials_never_reach_the_database(settings: Settings) -> None:
-    # The database URL in these settings points nowhere; a connection attempt would fail.
-    app = create_app(settings, redis_factory=lambda _: FakeDependency(), rate_limits=False)
+    app = create_app(
+        settings,
+        database_factory=lambda _: FakeDependency(),
+        redis_factory=lambda _: FakeDependency(),
+        rate_limits=False,
+    )
     old_formats = (
         f"fd1.{uuid4()}.{uuid4()}.{'a' * 43}",  # API token
         f"fps1.{uuid4()}.{'a' * 43}",  # platform session

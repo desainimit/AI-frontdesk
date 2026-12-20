@@ -4,6 +4,7 @@ import base64
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr, ValidationError
 
+from app.api.tenancy import get_database
 from app.core.errors import AuthenticationError
 from app.core.security.encryption import SecretCipher
 from app.core.settings import Settings
@@ -238,7 +240,14 @@ def test_bootstrap_requires_both_credentials_and_masks_password() -> None:
 
 def test_sign_in_is_refused_rather_than_left_unthrottled(settings: Settings) -> None:
     # Rate limits on, but Redis is a stand-in: guesses could not be counted.
-    app = create_app(settings, redis_factory=lambda _: FakeDependency())
+    app = create_app(
+        settings,
+        database_factory=lambda _: FakeDependency(),
+        redis_factory=lambda _: FakeDependency(),
+    )
+    # The routes construct their service before throttling, but must never open a session.
+    database = Mock(spec=["session_factory"])
+    app.dependency_overrides[get_database] = lambda: database
     with TestClient(app) as client:
         for path, body in (
             ("/api/v1/auth/login", {"email": "owner@clinic.test", "password": "x"}),
@@ -253,3 +262,4 @@ def test_sign_in_is_refused_rather_than_left_unthrottled(settings: Settings) -> 
             assert response.status_code == 503, path
             assert response.json()["error"]["code"] == "authentication_unavailable"
             assert response.headers["cache-control"] == "no-store"
+    assert not database.mock_calls

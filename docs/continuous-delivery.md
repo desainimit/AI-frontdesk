@@ -27,7 +27,8 @@ maintainers who can authorize releases.
 | `desainimit/AI-Frontdesk-FE` | `frontend-ci` verifies generated types, tokens, contrast, lint, tests, type checks, the three production builds and browser suites. Configuring the backend also enables the paired test on master pushes. |
 
 Require the PR checks that run on each PR. The paired job runs on trusted master
-pushes and again during release. It uses disposable data and Mailpit to check the
+pushes, manual frontend CI runs on master and again during release. It uses
+disposable data and Mailpit to check the
 API snapshot, catalogs, sign-in, settings, invitations, booking and email.
 For a change spanning both repos, merge the matching backend first. If frontend
 master was tested against an older incompatible backend, rerun its failed push
@@ -164,7 +165,11 @@ entry and delete the corresponding environment secret.
 ## 4. Release and verify
 
 1. Review both master heads, migration compatibility, environment changes and
-   available disk space. Wait for successful **push** CI on each commit.
+   available disk space. Wait for CI to pass on both current master commits.
+   If a commit has no run, open **Actions → frontend-ci** or **Actions → backend-ci**
+   in that repository and select **Run workflow → master**. This runs the same
+   checks without deploying. Re-running an old commit only tests that old commit.
+   The release checks the newest push or manual CI run for each exact master SHA.
 2. Start **Deploy Voxteron** on frontend **master** during maintenance. The
    [manual workflow](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
    checks [both workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)
