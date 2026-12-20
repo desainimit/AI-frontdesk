@@ -70,6 +70,7 @@ docker system df
 pg_restore --version
 sudo -n -u postgres -- /usr/bin/pg_dump -w -p 5432 -d voxteron \
   --schema-only --table=public.alembic_version --lock-wait-timeout=5s >/dev/null
+
 ```
 
 Expect only `admin api app setup web worker`. The wrapper must continue to use
