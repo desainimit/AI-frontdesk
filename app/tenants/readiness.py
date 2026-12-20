@@ -88,6 +88,8 @@ class TenantReadinessService:
             key: str, purpose: Purpose, label: str, platform_configured: bool, slot: str = "primary"
         ) -> ReadinessCheck:
             row = integrations.get((purpose, slot))
+            if purpose == Purpose.TELEPHONY and line and line.integration_id is None:
+                row = None
             if row is not None and row.status == "verified" and row.active_version_id:
                 return _ready(key)
             if row is None and platform_configured:
@@ -161,7 +163,7 @@ class TenantReadinessService:
                 slot,
             )
         )
-        row = integrations.get((Purpose.TELEPHONY, slot))
+        row = integrations.get((Purpose.TELEPHONY, slot)) if line and line.integration_id else None
         checks.append(
             _ready("phone_number")
             if line and line.integration_id == (row.id if row else None)

@@ -21,7 +21,9 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import load_only
 
 from app.ai.catalog import VOICE_TOOLS
 from app.ai.consent import ConsentReader
@@ -69,8 +71,9 @@ from app.integrations.resolver import (
 from app.knowledge.digest import clinic_knowledge, quick_lookup
 from app.languages import family, known
 from app.languages import language as registry_language
-from app.notifications.delivery import record_delivery
+from app.notifications.delivery import record_delivery, twilio_message_account
 from app.notifications.inbound import E164, TEXTS_PER_SENDER_PER_MINUTE, receive_text
+from app.notifications.models import OutboundMessage
 from app.postcall.schemas import PostCallInput
 from app.safety.classifier import LLMSafetyClassifier
 from app.safety.engine import SafetyEngine
@@ -202,14 +205,13 @@ def twilio_credentials(connection: ResolvedIntegration) -> TwilioCredentials:
 
 
 async def tenant_candidates(
-    app: FastAPI, tenant_id: UUID | None, *, fresh: bool = False
+    app: FastAPI, tenant_id: UUID | None, *, fresh: bool = False, platform_line: bool = False
 ) -> list[TwilioCredentials]:
-    """Accounts allowed to open a new call for this tenant: its own connection when it
-    has one, otherwise the platform account."""
+    """A platform line keeps the platform credentials even when the business adds its own."""
     settings: Settings = app.state.settings
     platform = [TwilioCredentials.from_settings(settings)] if settings.platform_twilio else []
     resolver = tenant_resolver(app)
-    if resolver is None:
+    if resolver is None or platform_line:
         return platform
     if tenant_id is None:
         return []
@@ -403,19 +405,29 @@ async def authenticate_for_number(
             raise HTTPException(403, "Invalid provider account")
         return await verify_texml(request, params, [account])
     tenant_id: UUID | None = None
+    platform_line = False
     number = params.get("To", "").removeprefix(WHATSAPP)
     if tenant_resolver(app) is not None and re.fullmatch(r"\+[1-9][0-9]{7,14}", number):
-        tenant_id = await service.tenant_for_number(number)
+        binding = await service.number_binding(number, "twilio")
+        if binding:
+            tenant_id = binding[0]
+            platform_line = binding[1] is None
     try:
         return await authenticate_form(
-            request, params, await tenant_candidates(app, tenant_id), text=text
+            request,
+            params,
+            await tenant_candidates(app, tenant_id, platform_line=platform_line),
+            text=text,
         )
     except HTTPException as error:
         if error.status_code != 403 or tenant_id is None:
             raise
     # A credential rotated on another replica may not be in this process's cache yet.
     return await authenticate_form(
-        request, params, await tenant_candidates(app, tenant_id, fresh=True), text=text
+        request,
+        params,
+        await tenant_candidates(app, tenant_id, fresh=True, platform_line=platform_line),
+        text=text,
     )
 
 
@@ -505,9 +517,35 @@ async def text_status(
     """Twilio's report on whether a text reached the phone. Signed by the clinic's own
     account or the platform's; anything else is refused."""
     params = await read_form(request)
-    await authenticate_form(
-        request, params, await tenant_candidates(request.app, tenant_id), text=True
+    async with database.session_factory.begin() as session:
+        await set_tenant_scope(session, tenant_id)
+        row = await session.scalar(
+            select(OutboundMessage)
+            .options(
+                load_only(
+                    OutboundMessage.tenant_id,
+                    OutboundMessage.sender,
+                    OutboundMessage.integration_id,
+                )
+            )
+            .where(
+                OutboundMessage.id == message_id,
+                OutboundMessage.tenant_id == tenant_id,
+                OutboundMessage.channel == "sms",
+                OutboundMessage.telephony_provider == "twilio",
+            )
+        )
+        if row is None:
+            raise HTTPException(403, "Invalid message binding")
+        account_id = await twilio_message_account(session, row)
+    credentials = await authenticate_form(
+        request,
+        params,
+        await tenant_candidates(request.app, tenant_id, platform_line=account_id is None),
+        text=True,
     )
+    if credentials.integration_id != account_id:
+        raise HTTPException(403, "Invalid provider account")
     status = params.get("MessageStatus", "")
     if status not in {
         "accepted",

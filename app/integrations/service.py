@@ -60,6 +60,7 @@ from app.integrations.verifiers import (
     provider_numbers,
 )
 from app.platform.models import PlatformAuditEvent
+from app.platform.phones import promote_main
 from app.platform.policies import PlatformContext, PlatformPermission, require_platform_permission
 from app.tenants.models import Tenant
 
@@ -694,6 +695,10 @@ class IntegrationService:
             .with_for_update()
         ):
             phone.is_active = False
+            phone.is_main = False
+        if row.purpose == Purpose.TELEPHONY:
+            await session.flush()
+            await promote_main(session, row.tenant_id)
 
     async def use_platform(
         self, actor: Actor, integration_id: UUID, command: RevisionCommand
@@ -843,6 +848,7 @@ class IntegrationService:
                     phone.is_active = True
                 phone.telephony_provider = row.provider
                 await session.flush()
+                await promote_main(session, scope.tenant_id)
                 self._audit(session, scope, "integration_number_bound", row.id)
                 base = f"{self._settings.telephony_public_base_url}/webhooks/v1/{row.provider}"
                 return PhoneBindingView(

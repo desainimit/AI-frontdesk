@@ -45,6 +45,9 @@ class MailNotReadyError(ConflictError):
 class MessageView(BaseModel):
     id: UUID
     channel: Literal["sms", "email"]
+    telephony_provider: str | None = None
+    via: str | None = None
+    delivery_status: str | None = None
     kind: str
     # Masked: enough to recognise, not enough to copy.
     recipient: str
@@ -83,6 +86,9 @@ def view(row: OutboundMessage, clinic: str | None = None) -> MessageView:
     return MessageView(
         id=row.id,
         channel=row.channel,  # pyright: ignore[reportArgumentType]
+        telephony_provider=row.telephony_provider if row.channel == "sms" else None,
+        via=row.via if row.channel == "sms" else None,
+        delivery_status=row.delivery_status if row.channel == "sms" else None,
         kind=row.kind,
         recipient=mask(row.recipient),
         status=row.status,  # pyright: ignore[reportArgumentType]

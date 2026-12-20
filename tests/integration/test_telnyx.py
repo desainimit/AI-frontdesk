@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 import httpx
+from pydantic import SecretStr
 from sqlalchemy import select, update
 from starlette.types import Message
 from starlette.websockets import WebSocket
@@ -21,13 +22,14 @@ from app.conversation.store import MemoryConversationStateStore
 from app.core.database.session import Database
 from app.events.store import verify_worker_role
 from app.integrations.resolver import TenantIntegrationResolver
-from app.integrations.service import BindNumber
+from app.integrations.service import BindNumber, RevisionCommand
 from app.integrations.verifiers import ProviderNumber
 from app.main import create_app
 from app.messaging.models import ConversationMessage
 from app.notifications.delivery import MessageDelivery
 from app.notifications.models import OutboundMessage
 from app.notifications.repository import MessageRepository
+from app.notifications.service import view as message_view
 from app.platform.reconcile import UsageReconciler
 from app.voice.usage import usage_row
 from tests.fake_llm import MockLLMProvider
@@ -81,6 +83,15 @@ async def test_two_connections_signed_lifecycle_and_media(tenancy: TenancyFixtur
     )
     assert API_KEY not in extra.model_dump_json()
     bound = await harness.service.bind_number(actor, extra.id, BindNumber(number=line))
+    async with tenancy.admin.begin() as session:
+        main = await session.scalar(
+            select(PhoneNumber.number).where(
+                PhoneNumber.tenant_id == clinic,
+                PhoneNumber.is_main.is_(True),
+                PhoneNumber.is_active.is_(True),
+            )
+        )
+        assert main == other
     assert bound.voice_webhook_url.endswith(BASE + "/incoming")
     assert bound.sms_webhook_url.endswith(BASE + "/sms")
     assert await service.number_binding(line, "twilio") is None
@@ -211,6 +222,93 @@ async def test_two_connections_signed_lifecycle_and_media(tenancy: TenancyFixtur
             ).status_code == 204
         done = next(item for item in await service.list(actor, 10, 0) if item.id == call.id)
         assert done.status == "completed" and done.received_frames == 1
+        await harness.service.disconnect(
+            actor, original.id, RevisionCommand(revision=original.revision)
+        )
+        async with tenancy.admin.begin() as session:
+            assert (
+                await session.scalar(
+                    select(PhoneNumber.number).where(
+                        PhoneNumber.tenant_id == clinic,
+                        PhoneNumber.is_main.is_(True),
+                        PhoneNumber.is_active.is_(True),
+                    )
+                )
+                == line
+            )
+
+
+async def test_shared_line_keeps_platform_account_after_connecting_business(
+    tenancy: TenancyFixture,
+) -> None:
+    from tests.test_telephony import sign
+
+    sid, token, line = account_sid(), auth_token(), phone()
+    harness = Harness(tenancy, twilio_account_sid=sid, twilio_auth_token=SecretStr(token))
+    actor = tenancy.context(tenancy.a)
+    async with tenancy.admin.begin() as session:
+        session.add(PhoneNumber(tenant_id=actor.tenant_id, number=line, is_main=True))
+        await session.flush()
+        mid = await MessageRepository(session, actor).enqueue(
+            channel="sms",
+            kind="reply",
+            sender=line,
+            recipient=phone(),
+            body="Test",
+            dedupe_key=str(uuid4()),
+            available_at=datetime.now(UTC) - timedelta(hours=4),
+        )
+    assert mid
+    own_sid, own_token = account_sid(), auth_token()
+    await harness.twilio(actor, own_sid, own_token)
+    checks = {c.key: c.status for c in (await harness.readiness.readiness(actor)).checks}
+    assert checks["phone_number"] == checks["telephony_connection"] == "ready"
+    message_sid = "SM" + uuid4().hex
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith(f"/Accounts/{sid}/Messages.json")
+        return httpx.Response(201, json={"sid": message_sid})
+
+    settings = harness.settings
+    worker = Database(settings.model_copy(update={"database_url": settings.worker_database_url}))
+    try:
+        delivery = MessageDelivery(
+            worker.session_factory,
+            settings,
+            harness.resolver,
+            transport=httpx.MockTransport(answer),
+        )
+        assert await delivery.deliver_one()
+    finally:
+        await worker.close()
+    app = create_app(settings, redis_factory=lambda _: FakeDependency(), rate_limits=False)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        for path, params in (
+            (
+                "/webhooks/v1/twilio/incoming",
+                {"AccountSid": sid, "To": line, "CallSid": "CA" + uuid4().hex},
+            ),
+            (
+                f"/webhooks/v1/twilio/{actor.tenant_id}/messages/{mid}/status",
+                {"AccountSid": sid, "MessageSid": message_sid, "MessageStatus": "delivered"},
+            ),
+        ):
+            own = settings.model_copy(update={"twilio_auth_token": SecretStr(own_token)})
+            wrong = {**params, "AccountSid": own_sid}
+            rejected = await client.post(
+                path, data=wrong, headers={"x-twilio-signature": sign(own, path, wrong)}
+            )
+            assert rejected.status_code == 403
+            headers = {"x-twilio-signature": sign(settings, path, params)}
+            response = await client.post(path, data=params, headers=headers)
+            assert response.is_success
+    async with tenancy.admin.begin() as session:
+        sent = await session.get(OutboundMessage, mid)
+        assert sent and sent.status == "sent" and sent.delivery_status == "delivered"
+        assert message_view(sent).telephony_provider == "twilio"
 
 
 async def test_telnyx_billing_and_message_failures(tenancy: TenancyFixture) -> None:
@@ -419,6 +517,12 @@ async def test_messages_stay_on_original_line(tenancy: TenancyFixture) -> None:
             assert price and price.source == "provider" and float(price.cost or 0) == 0.002
             row = await session.get(OutboundMessage, mid)
             assert row and row.delivery_status == "delivered" and row.telephony_provider == "telnyx"
+            log = message_view(row)
+            assert (log.telephony_provider, log.via, log.delivery_status) == (
+                "telnyx",
+                "sms",
+                "delivered",
+            )
             assert (
                 len(
                     (
