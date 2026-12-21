@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from app.conversation.confirmation import opens_with_yes
 from app.conversation.state import ConversationState, SafetyDecision
 from app.languages import all_packs
+from app.safety.handover_messages import handover_message
 from app.safety.rules import HUMAN_REQUEST
 from app.settings.schemas import ClinicConfiguration, TransferTarget
 
@@ -70,6 +71,15 @@ def offer(state: ConversationState, target: TransferTarget | None, note: str | N
 def pending(state: ConversationState) -> bool:
     safety = state.safety_state
     return safety.transfer_offered and state.utterance_count - safety.offered_turn <= OFFER_TURNS
+
+
+def after_message(state: ConversationState) -> bool:
+    """The immediately preceding reply confirmed a message and was heard in full."""
+    return (
+        state.safety_state.transfer_attempted
+        and not state.reply_cut_off
+        and state.last_agent_response == handover_message(state.language, "message_taken")
+    )
 
 
 def withdraw(state: ConversationState) -> None:

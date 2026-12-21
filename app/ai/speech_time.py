@@ -5,7 +5,7 @@ five thirty in the evening", or in Hindi "कल शाम साढ़े प�
 are named as such, the rest of this week by weekday, later dates with day and month.
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from app.languages import CODES, ClockWords, normalize, pack
@@ -33,7 +33,7 @@ def _day(local: datetime, today: date, code: str) -> str:
     }.get(code, f"{weekday}, {local.day} {month}")
 
 
-def _indian_clock(local: datetime, words: ClockWords) -> str:
+def _indian_clock(local: time, words: ClockWords) -> str:
     """Hindi, Hinglish and Gujarati: "saadhe paanch", "sava chaar", "paune chhah"."""
     hours = words.hours
     period = (
@@ -97,17 +97,20 @@ def spoken_when(
     today = (now or datetime.now(zone)).astimezone(zone).date()
     code = _code(language)
     day = _day(local, today, code)
+    clock = spoken_clock(local.time(), code)
+    connector = {"en": " at ", "es": " a las ", "fr": " à ", "de": " um ", "pt": " às "}
+    return day + connector.get(code, " ") + clock
+
+
+def spoken_clock(local: time, language: str) -> str:
+    code = _code(language)
     clock_words = pack(code).clock
     if clock_words is not None:
-        return f"{day} {_indian_clock(local, clock_words)}"
+        return _indian_clock(local, clock_words)
     if code == "en":
         hour = local.hour % 12 or 12
         clock = f"{hour}" if local.minute == 0 else f"{hour}:{local:%M}"
-        return f"{day} at {clock} {'a.m.' if local.hour < 12 else 'p.m.'}"
-    clock = f"{local:%H:%M}"
-    return {
-        "es": f"{day} a las {clock}",
-        "fr": f"{day} à {local.hour} h {local:%M}" if local.minute else f"{day} à {local.hour} h",
-        "de": f"{day} um {clock} Uhr",
-        "pt": f"{day} às {clock}",
-    }[code]
+        return f"{clock} {'a.m.' if local.hour < 12 else 'p.m.'}"
+    if code == "fr":
+        return f"{local.hour} h {local:%M}" if local.minute else f"{local.hour} h"
+    return f"{local:%H:%M} Uhr" if code == "de" else f"{local:%H:%M}"

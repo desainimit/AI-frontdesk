@@ -236,6 +236,31 @@ async def test_gateway_gives_the_lighter_model_one_last_try() -> None:
     assert text == "From the light model." and main.calls == 3
 
 
+async def test_voice_gemini_503_gives_the_backup_the_remaining_budget(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def busy(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(503, json={"error": {"code": 503, "message": "private detail"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(busy)) as client:
+        primary = GeminiLLMProvider(
+            SecretStr("test"), "gemini-3.5-flash-lite", 10, 512, http_client=client
+        )
+        backup = ScriptedModel("The backup answered.")
+        door = ModelGateway(
+            primary, fallback=backup, retries=0, pause_seconds=10, first_words_within=2
+        )
+        assert (await collect(door.stream(REQUEST)))[0] == "The backup answered."
+    assert len(requests) == len(backup.requests) == 1 and door.account_problem is None
+    assert "private detail" not in caplog.text
+    attempt = next(r for r in caplog.records if r.message == "assistant_model_attempt_failed")
+    assert vars(attempt)["reason"] == "primary"
+    assert vars(attempt)["error_type"] == "llm_unavailable"
+
+
 async def test_gateway_never_replays_a_reply_that_was_partly_delivered() -> None:
     model = Flaky(1, LLMUnavailableError("down"), after_text=True)
     with pytest.raises(LLMInterruptedError):

@@ -41,7 +41,7 @@ from app.locations.models import Location
 from app.providers.models import Provider
 from app.safety import handover
 from app.safety.handover_messages import handover_message
-from app.tickets.service import open_ticket
+from app.tickets.service import add_callback_detail, open_ticket
 from app.voice.usage import record_usage
 
 
@@ -168,6 +168,15 @@ def build_tools(
             return Outcome(status="test_mode", say=spoken(state.language, "test_mode"))
         async with sessions.begin() as database:
             await enter_tenant_scope(database, session.request(state))
+            if session.channel == "voice" and not command.urgent and handover.after_message(state):
+                number = await add_callback_detail(
+                    database,
+                    session.tenant_id,
+                    session.conversation_id,
+                    f"{command.subject}\n{command.details}".strip(),
+                )
+                if number is not None:
+                    return Outcome(status="message_taken", items=[{"ticket_number": number}])
             row = await open_ticket(
                 database,
                 session.tenant_id,

@@ -59,7 +59,7 @@ If prompted ask about last_visit.
 Offer the last doctor first for follow-up. Let them choose, name the provider and location."""
 
 BOOKING = """Use clinic local dates and explicit UTC offsets. Clarify ambiguous days or times.
-Check live availability. Pass a named time as around. Respect deadlines like "by six".
+Check live availability once per range. Pass named times as around. Honor deadlines like "by six".
 Offer at most two nearest options. Use when verbatim, never calculate it from starts_at.
 Keep chosen provider, service and time. A question or yes to alternatives isn't a selection.
 Use only a chosen slot. If taken, explain and offer alternatives, never silently substitute.
@@ -297,6 +297,7 @@ def prompt_parts(
         "earlier_in_this_call": state.earlier_summary,
         "your_recent_lookups": state.recent_lookups or None,
         "you_offered_to_put_them_through": handover.pending(state),
+        "callback_already_requested": handover.after_message(state) or None,
         # A provider's or a location's own number: theirs unless the caller asks for
         # someone else, and the rest of the clinic is still there for them.
         "they_called_the_line_of": (

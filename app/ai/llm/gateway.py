@@ -2,6 +2,7 @@
 attempt, a circuit breaker per model account and a cap on one clinic's parallel turns."""
 
 import asyncio
+import logging
 import random
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -21,6 +22,8 @@ from app.ai.llm.base import (
     TextDelta,
 )
 from app.voice.circuit import CircuitBreaker, CircuitRegistry
+
+logger = logging.getLogger(__name__)
 
 RETRIES = 2
 # On a call: no first words this long after the request, over every attempt together,
@@ -101,6 +104,7 @@ class ModelGateway:
                 if breaker is self._standby and not breaker.allow_request():
                     raise LLMUnavailableError("Standby unavailable")
                 spoken = False
+                attempted_at = asyncio.get_running_loop().time()
                 try:
                     window = self._window(started, last=number == len(attempts) - 1)
                     async for event in self._attempt(model, request, window):
@@ -109,6 +113,19 @@ class ModelGateway:
                     breaker.record_success()
                     return
                 except LLMProviderError as error:
+                    logger.warning(
+                        "assistant_model_attempt_failed",
+                        extra={
+                            "call_id": request.session_id
+                            if self._first_words_within and request.session_id
+                            else None,
+                            "reason": "fallback" if model is self._fallback else "primary",
+                            "error_type": error.code,
+                            "duration_ms": round(
+                                (asyncio.get_running_loop().time() - attempted_at) * 1000
+                            ),
+                        },
+                    )
                     refused = isinstance(error, LLMCredentialsError | LLMCreditsError)
                     if refused:
                         self.account_problem = error.code
@@ -125,7 +142,10 @@ class ModelGateway:
                             raise
                         skip_primary = True
                         continue
-                    await asyncio.sleep(self._pause * 2**number * (0.5 + random.random()))
+                    # Back off before retrying the same model. A different voice model
+                    # already has only the remainder of the caller's single deadline.
+                    if self._first_words_within is None or attempts[number + 1][0] is model:
+                        await asyncio.sleep(self._pause * 2**number * (0.5 + random.random()))
         finally:
             self._slot.release()
 

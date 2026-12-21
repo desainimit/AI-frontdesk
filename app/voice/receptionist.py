@@ -5,6 +5,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
+from dataclasses import replace
 from time import monotonic
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -239,7 +240,9 @@ class CallReceptionist:
         state = self.state
         if state.awaiting_confirmation or handover.pending(state) or self.transferred:
             return False
-        return wants_to_end(text, state.last_agent_response)
+        return wants_to_end(
+            text, state.last_agent_response, after_message=handover.after_message(state)
+        )
 
     async def _goodbye(self) -> None:
         """Thank them warmly, by name when known, and hang up once they have heard it.
@@ -405,6 +408,8 @@ class CallReceptionist:
         producer = asyncio.create_task(produce())
         player = asyncio.create_task(play())
         handoff: Handoff | None = None
+        message_failed = False
+        replace_promise = False
         done: Done | None = None
         # When a short "let me check" fills the silence, if nothing has been said by then.
         # At most one per reply.
@@ -468,6 +473,11 @@ class CallReceptionist:
                 if event is None:
                     break
                 if isinstance(event, Say):
+                    if replace_promise:
+                        event = Say(
+                            spoken(self.state.language, "message_failed"), urgent=event.urgent
+                        )
+                        replace_promise = False
                     if (
                         fillers
                         and not event.urgent
@@ -518,9 +528,27 @@ class CallReceptionist:
                         # Another lookup in the same reply, with something said already.
                         hold_at = monotonic() + HOLD_AFTER_SECONDS
                 elif isinstance(event, Handoff):
-                    handoff = event
+                    # A callback must be committed before we promise it. A live
+                    # redirect must still wait until the caller hears the introduction.
+                    if event.reason == "unavailable" or (
+                        event.reason == "requested"
+                        and self.state.safety_state.decision == SafetyDecision.ESCALATE
+                    ):
+                        message_failed = await self._hand_over(pipeline, event) is False
+                        replace_promise = message_failed
+                    else:
+                        handoff = event
                 elif isinstance(event, Done):
-                    done = event
+                    done = (
+                        replace(
+                            event,
+                            outcome="unavailable",
+                            error="message_failed",
+                            reply=spoken(self.state.language, "message_failed"),
+                        )
+                        if message_failed
+                        else event
+                    )
             queue.put_nowait(None)
             await player
             # The reply is over once the caller has heard its last word; a barge-in
@@ -631,7 +659,7 @@ class CallReceptionist:
         self.state.unsaid = " ".join(unsaid)[:1000] if cut else None
         self._unsaid = unsaid if cut else []
 
-    async def _hand_over(self, pipeline: VoicePipeline, handoff: Handoff) -> None:
+    async def _hand_over(self, pipeline: VoicePipeline, handoff: Handoff) -> bool | None:
         safety = self.state.safety_state
         if handoff.reason == "emergency":
             if not safety.event_recorded:
@@ -642,8 +670,7 @@ class CallReceptionist:
             return
         if handoff.reason == "unavailable":
             # The reply could not be finished; the team calls the person back.
-            await self._ticket("unavailable")
-            return
+            return await self._ticket("unavailable")
         if safety.transfer_attempted:
             # Tried once already this call: the team has the request (one ticket per
             # reason), and the conversation goes on instead of repeating the hand-over.
@@ -657,16 +684,15 @@ class CallReceptionist:
             else []
         )
         target = handover.choose(targets, safety.transfer_target)
-        safety.transfer_attempted = True
         await self._audit(AuditAction.HUMAN_TRANSFER_REQUESTED)
         # A ticket either way: if the transfer fails, or nobody picks up, the request
         # is still waiting for the team.
-        await self._ticket(handoff.reason)
+        saved = await self._ticket(handoff.reason)
+        safety.transfer_attempted = target is not None or saved
         if target is None:
-            # A message for the team was taken; the conversation carries on.
             self.metrics.record_human_transfer("unavailable")
             self._carry_on()
-            return
+            return saved
         safety.transfer_target = target.name
         hooks = (
             f"{self.settings.telephony_public_base_url}/webhooks/v1/{self.account.provider}/"
@@ -712,7 +738,7 @@ class CallReceptionist:
                 "safety_audit_failed", extra={"call_id": str(self.session.conversation_id)}
             )
 
-    async def _ticket(self, reason: str, *, priority: str = "high") -> None:
+    async def _ticket(self, reason: str, *, priority: str = "high") -> bool:
         identity = self.state.identity_state
         try:
             async with self.sessions.begin() as database:
@@ -735,7 +761,9 @@ class CallReceptionist:
                     author="assistant",
                 )
             self.tickets += 1
+            return True
         except SQLAlchemyError:
             logger.error(
                 "call_ticket_not_opened", extra={"call_id": str(self.session.conversation_id)}
             )
+            return False

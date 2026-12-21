@@ -67,13 +67,13 @@ _FINISHED = _CLOSING.union(*(item.refuse | item.soft_no for item in all_packs())
 MAX_ENDING_WORDS = 10
 
 
-def wants_to_end(text: str, last_reply: str | None = None) -> bool:
+def wants_to_end(text: str, last_reply: str | None = None, *, after_message: bool = False) -> bool:
     """Whether the caller is saying goodbye, with nothing more to ask.
 
     An explicit goodbye ("bye", "cut the call", "phone rakhta hoon"), or "no, thanks"
-    straight after the receptionist asked whether there is anything else.
+    after an offer of further help or a completed callback request.
     """
-    if "?" in text or "?" in text:
+    if "?" in text:
         return False
     words = _words(text)
     if not words or any(word in _CARRY_ON for word in words):
@@ -82,7 +82,7 @@ def wants_to_end(text: str, last_reply: str | None = None) -> bool:
         return True
     asked = bool(last_reply and _ANYTHING_ELSE.search(last_reply))
     return (
-        asked
+        (asked or (after_message and any(word in _CLOSING for word in words)))
         and len(words) <= MAX_CLOSING_WORDS
         and all(word in _DONE_WORDS for word in words)
         and any(word in _FINISHED for word in words)

@@ -6,7 +6,7 @@ only then writes. A test chat proposes nothing and writes nothing.
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -18,7 +18,7 @@ from app.ai.identity import ContactIdentity
 from app.ai.memory import first_name
 from app.ai.romanize import latin_fold
 from app.ai.session import AssistantAuthorizationError, Session
-from app.ai.speech_time import spoken_when
+from app.ai.speech_time import spoken_clock, spoken_when
 from app.ai.wording import spoken
 from app.appointments.availability import AvailabilityService
 from app.appointments.commands import (
@@ -357,13 +357,49 @@ _CLOCK = re.compile(
 )
 
 
+def _hour(clock: re.Match[str]) -> int:
+    value = clock["hour"]
+    return int(value) if value.isdigit() else _HOURS.index(value) + 1
+
+
+def conflicting_periods(text: str, language: str) -> str | None:
+    """Two adjacent readings of the same clock, with no range or correction between."""
+    text = text.casefold()
+    clocks = [m for m in _CLOCK.finditer(text) if m["period"] or m["minute"]]
+    if len(clocks) != 2:
+        return None
+    first, second = clocks
+    if (
+        text[first.end() : second.start()].strip(" ,\t")
+        or not first["period"]
+        or not second["period"]
+    ):
+        return None
+    hour, minute = _hour(first), first["minute"] or "00"
+    if (
+        first["period"][0] == second["period"][0]
+        or not 1 <= hour <= 12
+        or hour != _hour(second)
+        or minute != (second["minute"] or "00")
+    ):
+        return None
+    morning = time(hour % 12, int(minute))
+    evening = morning.replace(hour=morning.hour + 12)
+    return spoken(
+        language,
+        "clarify_period",
+        first=spoken_clock(morning, language),
+        second=spoken_clock(evening, language),
+    )
+
+
 def _clock_matches(text: str, slots: list[dict[str, Any]], timezone: str) -> list[dict[str, Any]]:
     """Resolve only a single explicit clock against offered instants, never an inferred date."""
     clocks = [m for m in _CLOCK.finditer(text.casefold()) if m["minute"] or m["period"]]
     if len(clocks) != 1:
         return []
     clock = clocks[0]
-    hour = int(clock["hour"]) if clock["hour"].isdigit() else _HOURS.index(clock["hour"]) + 1
+    hour = _hour(clock)
     if clock["period"]:
         if not 1 <= hour <= 12:
             return []
