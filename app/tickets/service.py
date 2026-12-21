@@ -200,6 +200,41 @@ async def open_ticket(
     return ticket
 
 
+async def add_callback_detail(
+    session: AsyncSession, tenant_id: UUID, call_id: UUID, body: str
+) -> int | None:
+    """Keep an immediate follow-up on the open callback, including on concurrent retries."""
+    ticket = await session.scalar(
+        select(Ticket)
+        .where(
+            Ticket.tenant_id == tenant_id,
+            Ticket.call_id == call_id,
+            Ticket.dedupe_key == f"call:{call_id}:requested",
+            Ticket.status != "resolved",
+        )
+        .with_for_update()
+    )
+    if ticket is None:
+        return None
+    if body != ticket.description and not await session.scalar(
+        select(TicketEvent.id)
+        .where(
+            TicketEvent.tenant_id == tenant_id,
+            TicketEvent.ticket_id == ticket.id,
+            TicketEvent.kind == "note",
+            TicketEvent.author == "assistant",
+            TicketEvent.body == body,
+        )
+        .limit(1)
+    ):
+        session.add(
+            TicketEvent(
+                tenant_id=tenant_id, ticket_id=ticket.id, kind="note", author="assistant", body=body
+            )
+        )
+    return ticket.number
+
+
 async def _tell_the_team(session: AsyncSession, ticket: Ticket) -> None:
     """Email the people the clinic chose, so a ticket nobody opened by hand is noticed.
 

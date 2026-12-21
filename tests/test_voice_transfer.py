@@ -19,20 +19,24 @@ from app.ai.tools.toolbox import build_tools
 from app.ai.wording import spoken
 from app.api.telephony import whisper_line
 from app.calls.service import CallContext
+from app.conversation.backchannel import wants_to_end
 from app.conversation.confirmation import opens_with_yes
 from app.conversation.manager import ConversationStateManager
 from app.conversation.state import ConversationState, SafetyDecision
 from app.core.settings import Settings
+from app.safety import handover
 from app.safety.engine import SafetyEngine
 from app.safety.handover_messages import handover_message
 from app.safety.transfer import transfer_twiml
 from app.settings.defaults import default_settings
 from app.settings.schemas import CallSettings, ClinicConfiguration
+from app.voice.stt.base import TranscriptionResult
 from app.voice.twilio import twiml
 from tests.fake_llm import ScriptedModel, Step
 from tests.test_engine import NoFlow
 from tests.test_telephony import voice_settings
-from tests.test_voice_latency import ScriptedEngine, receptionist_for
+from tests.test_voice_latency import ScriptedEngine, receptionist_for, started_pipeline
+from tests.voice_sim import Line, TimedTTS
 
 FRONT = {"name": "the front desk", "number": "+919800000001"}
 BILLING = {"name": "Billing", "number": "+919800000002", "description": "payments and bills"}
@@ -86,6 +90,64 @@ async def turn(
 
 def handed_over(events: list[Event]) -> bool:
     return any(isinstance(event, Handoff) for event in events)
+
+
+def test_no_thank_you_after_a_saved_message_does_not_take_another_message() -> None:
+    _, state = call(clinic())
+    state.last_agent_response = handover_message("en", "message_taken")
+    assert not handover.after_message(state)
+    state.safety_state.transfer_attempted = True
+    assert handover.after_message(state)
+    assert wants_to_end("No thank you.", after_message=True)
+    assert not wants_to_end("No.", after_message=True)
+    assert not wants_to_end("No thanks, actually check tomorrow.", after_message=True)
+    state.reply_cut_off = True
+    assert not handover.after_message(state)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+async def test_callback_is_saved_before_confirming_and_goodbye_needs_no_model(
+    saved: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receptionist = receptionist_for(ScriptedEngine([]))
+    session, state = call(clinic())
+    receptionist.session, receptionist.state = session, state
+    receptionist.engine = voice_engine(LLMUnavailableError("down"))
+    await turn(receptionist.engine, session, state, "Any openings this evening?")
+    tts = TimedTTS(first_byte=0, seconds_per_char=0.002)
+    pipeline = await started_pipeline(Line(), tts)
+    receptionist.pipeline = pipeline
+    recorded, end = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("app.voice.receptionist.record_turn", recorded)
+    monkeypatch.setattr(receptionist, "_end_call", end)
+    monkeypatch.setattr(receptionist, "_audit", AsyncMock())
+
+    async def store(reason: str) -> bool:
+        assert not tts.requests and reason == "requested"
+        return saved
+
+    ticket = AsyncMock(side_effect=store)
+    monkeypatch.setattr(receptionist, "_ticket", ticket)
+    try:
+        ConversationStateManager.process_caller_utterance(state, "Yes.")
+        await receptionist.reply(TranscriptionResult("Yes.", True))
+        assert recorded.await_args is not None
+        result = recorded.await_args.args[2]
+        if saved:
+            assert result.outcome == "handoff"
+            assert state.last_agent_response == handover_message("en", "message_taken")
+            ConversationStateManager.process_caller_utterance(state, "No thank you.")
+            await receptionist.reply(TranscriptionResult("No thank you.", True))
+            end.assert_awaited_once_with("goodbye")
+        else:
+            assert result.outcome == "unavailable" and result.error == "message_failed"
+            assert state.last_agent_response == spoken("en", "message_failed")
+            assert not state.safety_state.transfer_attempted
+        ticket.assert_awaited_once()
+        recorded.assert_awaited_once()
+    finally:
+        await pipeline.close()
 
 
 async def test_asking_for_a_person_gets_an_offer_then_a_transfer_on_yes() -> None:

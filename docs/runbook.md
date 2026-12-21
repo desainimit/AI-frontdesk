@@ -166,7 +166,7 @@ Uploaded documents live in the bucket; turn on its versioning.
   | Invitations and password emails | Any has waited more than 5 minutes. |
   | Knowledge documents, call reports | Any has waited more than 10 minutes. |
   | Calendar sync | Appointments are not reaching calendars, or a calendar has not been read for 30 minutes. |
-  | The receptionist | More than one reply in ten failed in the last hour; or the first words take more than 2.5 seconds (warning). |
+  | The receptionist | At least 10 replies and more than 10% failed over the last hour. A separate warning applies with at least 5 replies and a median above 2.5 seconds to first text. Test chats and summaries are excluded. |
   | Answering calls | Calls answered in more than 1.5 seconds on average for a day (warning): look at where the server runs, then at `call_preparation_late` in the logs. |
   | Platform AI key | The AI account refuses the platform's key (problem): checked by the worker every ten minutes. |
   | Live call memory (Redis) | 70% full (warning), 90% (problem). Nothing is evicted, so once it is full new calls fail. |
@@ -185,11 +185,20 @@ Uploaded documents live in the bucket; turn on its versioning.
   | `call_pipeline_failed`, `call_integration_unavailable` | ERROR | A call could not be answered; a ticket "A call could not be answered" was opened. |
   | `platform_ai_key_rejected` | ERROR | The platform's AI key is refused: save a working one. |
   | `queues_running_late` | ERROR | Messages, reminders, documents or reports are waiting too long. |
-  | `assistant_turn_unavailable` | WARNING | A reply could not be given (more than a few an hour: look at the AI account). |
+  | `assistant_turn_unavailable` | WARNING | A reply could not be given. Check the error type and the call's preceding tool and model attempts. |
+  | `assistant_model_attempt_failed` | WARNING | A primary or fallback attempt failed. A later attempt may still have answered. Compare the duration and error type with the final turn. |
+  | `assistant_tool` | INFO | The reason identifies the tool. The outcome records its status without arguments or caller text. |
+  | `call_ticket_not_opened` | ERROR | Check whether the team received the request before following up. A failed save must not be treated as a confirmed callback. |
   | `call_preparation_late` | WARNING | A call's setup was not ready when its audio arrived (database slow). |
   | `greeting_audio_failed` | WARNING | A changed greeting could not be made in advance; the next call makes it. |
   | `knowledge_lookup_slow` | WARNING | The word lookup before a reply took over a quarter of a second. |
 
+- For `could_not_finish`, inspect the tool sequence and validation results. For
+  `llm_timeout`, check provider latency and whether the backup answered within the
+  same deadline. A 503 can be transient. A safety classifier timeout is a separate
+  event. Check credentials or credit when the account error specifically indicates
+  a refusal or exhaustion. The rolling health alert includes past failures until
+  they leave the window or the failure rate drops to 10% or less.
 - `model_request_shape` (DEBUG only) marks each message sent to the AI model with a
   keyed hash, nothing readable: comparing two turns shows where the provider's cache
   stops matching. Turn it on for one test call with `LOG_LEVEL=DEBUG`.

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -5,6 +6,9 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
 
+from app.ai.llm.base import ToolCall
+from app.ai.session import Session
+from app.ai.tools.toolbox import build_tools
 from app.calls.models import PhoneNumber
 from app.calls.service import CallService
 from app.conversation.manager import ConversationStateManager
@@ -14,9 +18,12 @@ from app.core.errors import NotFoundError
 from app.notifications.models import OutboundMessage
 from app.postcall.schemas import PostCallInput
 from app.postcall.service import PostCallQueryService
+from app.safety.handover_messages import handover_message
+from app.settings.defaults import default_settings
 from app.settings.schemas import SettingsSection
 from app.settings.service import SettingsService
-from app.tickets.service import TicketService, UpdateTicket
+from app.tickets.models import TicketEvent
+from app.tickets.service import TicketService, UpdateTicket, open_ticket
 from app.workflows.activities import WorkflowActivities
 from app.workflows.intent import WorkflowRequest
 from app.workflows.models import WorkflowIntent
@@ -25,6 +32,73 @@ from app.workflows.store import WorkflowIntentStore
 from tests.integration.test_tenancy import TenancyFixture
 from tests.integration.test_tenancy import pytestmark as pytestmark
 from tests.integration.test_tenancy import tenancy as tenancy
+
+
+async def test_immediate_callback_followup_is_one_note_even_on_replay(
+    tenancy: TenancyFixture,
+) -> None:
+    sessions = tenancy.database.session_factory
+    tenant = tenancy.a.tenant_id
+    phone = "+1" + str(uuid4().int)[:10]
+    async with tenancy.admin.begin() as db:
+        db.add(PhoneNumber(tenant_id=tenant, number=phone))
+    calls = CallService(sessions)
+    context = await calls.receive(phone, "CA" + uuid4().hex, uuid4())
+    await calls.start(context, "MZ" + uuid4().hex)
+    call_id = context.call_id
+    state = ConversationStateManager.create_initial_state(call_id, tenant, context.provider_call_id)
+    state.safety_state.transfer_attempted = True
+    state.last_agent_response = handover_message("en", "message_taken")
+    call = Session(
+        tenant,
+        call_id,
+        "voice",
+        uuid4(),
+        default_settings("Test"),
+        frozenset({"create_ticket"}),
+        provider_call_id=state.call_state.telephony_call_id,
+    )
+    async with sessions.begin() as db:
+        await set_tenant_scope(db, tenant)
+        ticket = await open_ticket(
+            db,
+            tenant,
+            source="call",
+            subject="Call back",
+            call_id=call_id,
+            dedupe_key=f"call:{call_id}:requested",
+        )
+        number, identity = ticket.number, ticket.id
+    registry, _, _ = build_tools(sessions, tenancy.settings)
+    detail = ToolCall(
+        "note", "create_ticket", {"subject": "Time preference", "details": "After six"}
+    )
+    other = Database(tenancy.settings)
+    try:
+        concurrent, _, _ = build_tools(other.session_factory, tenancy.settings)
+        results = await asyncio.gather(
+            registry.execute(call, state, detail), concurrent.execute(call, state, detail)
+        )
+    finally:
+        await other.close()
+    assert all(r["items"] == [{"ticket_number": number}] for r in results)
+    async with sessions.begin() as db:
+        await set_tenant_scope(db, tenant)
+        notes = await db.scalars(
+            select(TicketEvent.body).where(
+                TicketEvent.ticket_id == identity, TicketEvent.kind == "note"
+            )
+        )
+        assert list(notes) == ["Time preference\nAfter six"]
+    tickets = TicketService(sessions)
+    assert len(await tickets.list(tenancy.context(tenancy.a), 10, 0)) == 1
+    assert await tickets.list(tenancy.context(tenancy.b), 10, 0) == []
+    # A new urgent issue or a later independent message still opens its own ticket.
+    urgent = ToolCall("urgent", "create_ticket", {"subject": "Urgent complaint", "urgent": True})
+    await registry.execute(call, state, urgent)
+    state.last_agent_response = "Anything else?"
+    await registry.execute(call, state, detail)
+    assert len(await tickets.list(tenancy.context(tenancy.a), 10, 0)) == 3
 
 
 async def test_post_call_callback_race_opens_a_ticket_and_feeds_tenant_analytics(

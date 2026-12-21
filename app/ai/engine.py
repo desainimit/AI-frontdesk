@@ -17,7 +17,7 @@ from uuid import UUID
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.ai.catalog import MUTATION_TOOLS
+from app.ai.catalog import ALL_TOOLS, MUTATION_TOOLS
 from app.ai.consent import ConsentReader
 from app.ai.identity import ContactIdentity
 from app.ai.llm.base import (
@@ -41,7 +41,7 @@ from app.ai.memory import CallerHistory, pending_summary, records_trusted, refre
 from app.ai.prompts import history, language_name, prompt_parts
 from app.ai.sentences import SentenceSplitter
 from app.ai.session import AssistantAuthorizationError, Session
-from app.ai.tools.appointments import AppointmentFlow
+from app.ai.tools.appointments import AppointmentFlow, conflicting_periods
 from app.ai.tools.registry import ToolRegistry, ToolValidationError
 from app.ai.wording import spoken
 from app.conversation.confirmation import confirmation_answer, plain_answer
@@ -63,6 +63,18 @@ logger = logging.getLogger(__name__)
 # Their results concern who the person is; they are not repeated in later turns.
 UNREMEMBERED_TOOLS = frozenset(
     {"identify_patient", "confirm_identity", "register_patient", "check_availability"}
+)
+REUSE_WITHIN_TURN = frozenset(
+    {
+        "check_availability",
+        "create_ticket",
+        "join_waitlist",
+        "change_patient_name",
+        "get_knowledge",
+        "list_services",
+        "list_locations",
+        "list_providers",
+    }
 )
 MAX_STEPS = 4
 MAX_TOOL_CALLS = 6
@@ -415,8 +427,9 @@ class Engine:
                 raise ToolValidationError("Invalid utterance size")
             transfer = self._transfer_answer(session, state, words)
             if transfer is True:
-                yield say(self._handoff_line(state))
+                line = self._handoff_line(state)
                 yield Handoff("requested")
+                yield say(line)
                 yield done("handoff")
                 return
             if transfer is False:
@@ -424,16 +437,31 @@ class Engine:
                 yield done("answered")
                 return
             # 1. The instant safety rules. They need no model and nothing outranks them.
-            fixed = await self.safety.evaluate(state, words, semantic=False)
+            clock = None
+            if (
+                state.active_flow_state.offered_slots
+                and "check_availability" in session.available_tools
+                and not state.awaiting_confirmation
+                and not state.identity_state.pending_name
+                and not handover.pending(state)
+            ):
+                clock = conflicting_periods(words, state.language)
+            # A clarification has no model stream to run the safety check alongside.
+            fixed = await self.safety.evaluate(state, words, semantic=clock is not None)
             if fixed is not None:
+                if (event := handoff()) is not None:
+                    yield event
                 yield say(fixed)
                 if self._offer_after_emergency(state):
                     yield say(handover_message(state.language, "after_emergency"))
-                if (event := handoff()) is not None:
-                    yield event
                 yield done("safety")
                 return
             session.validate(state)
+            if clock:
+                state.failed_replies = 0
+                yield say(clock)
+                yield done("answered")
+                return
             # 2. Who they are, and what is known about them.
             await self._know_the_caller(session, state)
             # 3. What the server answers itself: a code, or yes/no to its own question.
@@ -508,6 +536,26 @@ class Engine:
                     return ""
                 return line
 
+            def lookup_reply(call: ToolCall, result: dict[str, Any]) -> str:
+                if (
+                    call.name == "check_availability"
+                    and result.get("status") == "no_availability"
+                    and session.channel == "voice"
+                ):
+                    waitlist = any(spec.name == "join_waitlist" for spec in specs)
+                    key = "no_openings_waitlist" if waitlist else "no_openings"
+                    return spoken(state.language, key)
+                if (
+                    call.name == "get_knowledge"
+                    and result.get("status") == "not_found"
+                    and not said
+                ):
+                    configured = session.configuration
+                    return configured.receptionist.unknown_answer_in(
+                        state.language, configured.clinic.name
+                    )
+                return str(result.get("offer") or "")
+
             while steps < MAX_STEPS:
                 if perf_counter() - started > TURN_SECONDS:
                     raise TimeoutError
@@ -529,9 +577,9 @@ class Engine:
                         for sentence in splitter.feed(item.text):
                             semantic, alarm = await self._alarm(semantic, started)
                             if alarm is not None:
-                                yield say(alarm, urgent=bool(said))
                                 if (event := handoff()) is not None:
                                     yield event
+                                yield say(alarm, urgent=bool(said))
                                 yield done("safety")
                                 return
                             for line in gate.feed(sentence):
@@ -558,9 +606,9 @@ class Engine:
                     served_by = completed.served_by or served_by
                     semantic, alarm = await self._alarm(semantic, started)
                     if alarm is not None:
-                        yield say(alarm, urgent=bool(said))
                         if (event := handoff()) is not None:
                             yield event
+                        yield say(alarm, urgent=bool(said))
                         yield done("safety")
                         return
                     ready = gate.finish(splitter.finish(cut_off=completed.finish == "length"))
@@ -606,6 +654,10 @@ class Engine:
                         None,
                     )
                     if duplicate is not None:
+                        if call.name == "check_availability" and len(calls) == 1:
+                            yield say(spoken(state.language, "clarify_search"))
+                            yield done("answered")
+                            return
                         turns.append(ToolResult(call.id, call.name, duplicate))
                         continue
                     yield Working(call.name, call.arguments or {})
@@ -614,15 +666,11 @@ class Engine:
                     if call.name == "list_my_appointments":
                         visits: list[dict[str, Any]] = result.get("items") or []
                         listed = [row for row in visits if ok and row.get("status") == "booked"]
-                    if ok and call.name in {
-                        "create_ticket",
-                        "join_waitlist",
-                        "change_patient_name",
-                        "get_knowledge",
-                        "list_services",
-                        "list_locations",
-                        "list_providers",
-                    }:
+                    invalid_search = (
+                        call.name == "check_availability"
+                        and result.get("status") == "invalid_arguments"
+                    )
+                    if (ok and call.name in REUSE_WITHIN_TURN) or invalid_search:
                         executed.append((call, result))
                     ConversationStateManager.record_tool_call(state, call.name)
                     if call.name not in UNREMEMBERED_TOOLS:
@@ -631,8 +679,9 @@ class Engine:
                     turns.append(ToolResult(call.id, call.name, result))
                     if (event := handoff()) is not None:
                         # The tool asked for a person.
-                        yield say(self._handoff_line(state))
+                        line = self._handoff_line(state)
                         yield event
+                        yield say(line)
                         yield done("handoff")
                         return
                     spoken_by_server = str(result.get("say") or "")
@@ -641,27 +690,19 @@ class Engine:
                         yield say(spoken_by_server)
                         yield done("confirmation")
                         return
-                    offered = str(result.get("offer") or "")
-                    if offered and len(calls) == 1:
-                        # Free times, said by the server: the model's second answer
-                        # would only read them out, a second and a half later.
+                    if len(calls) == 1 and (offered := lookup_reply(call, result)):
                         yield say(offered)
                         yield done("answered")
                         return
-                    if (
-                        call.name == "get_knowledge"
-                        and result.get("status") == "not_found"
-                        and len(calls) == 1
-                        and not said
-                    ):
-                        configured = session.configuration
-                        yield say(
-                            configured.receptionist.unknown_answer_in(
-                                state.language, configured.clinic.name
-                            )
-                        )
-                        yield done("answered")
-                        return
+            if (
+                tools
+                and set(tools) == {"check_availability"}
+                and len(executed) == len(tools)
+                and not said
+            ):
+                yield say(spoken(state.language, "clarify_search"))
+                yield done("answered")
+                return
             raise ToolValidationError("Step budget exhausted")
         except AssistantAuthorizationError:
             yield say(spoken(state.language, "unavailable"))
@@ -681,7 +722,11 @@ class Engine:
             code = error.code if isinstance(error, LLMProviderError) else "could_not_finish"
             logger.warning(
                 "assistant_turn_unavailable",
-                extra={"conversation_id": str(session.conversation_id), "error_type": code},
+                extra={
+                    "call_id": str(session.conversation_id) if session.channel == "voice" else None,
+                    "error_type": code,
+                    "reason": type(error).__name__,
+                },
             )
             state.failed_replies += 1
             if self.safety.ask_first:
@@ -693,10 +738,10 @@ class Engine:
                 # Still failing: asking again would only go round in circles (calls
                 # 88400cf3, d52fb2b0). The team gets the request, the call ends kindly.
                 handover.withdraw(state)
+                yield Handoff("unavailable")
                 yield say(spoken(state.language, "staff_will_call"))
                 yield say(self._farewell(session, state))
                 state.end_requested = True
-                yield Handoff("unavailable")
                 yield done("unavailable", code)
                 return
             yield say(
@@ -792,9 +837,9 @@ class Engine:
         logger.info(
             "assistant_tool",
             extra={
-                "conversation_id": str(session.conversation_id),
-                "tool": call.name,
-                "status": str(result.get("status", "")),
+                "call_id": str(session.conversation_id) if session.channel == "voice" else None,
+                "reason": call.name if call.name in ALL_TOOLS else "unknown_tool",
+                "outcome": str(result.get("status", "")),
             },
         )
         return result, ok

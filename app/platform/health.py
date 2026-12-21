@@ -67,7 +67,8 @@ RECEPTIONIST = text("""
 SELECT count(*) AS replies,
        count(*) FILTER (WHERE outcome IN ('unavailable', 'blocked', 'interrupted')) AS failed,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY first_text_ms) AS first_words_ms,
-       mode() WITHIN GROUP (ORDER BY error) AS usual_error
+       array_agg(DISTINCT error ORDER BY error)
+           FILTER (WHERE outcome IN ('unavailable', 'blocked', 'interrupted')) AS errors
 FROM ai_turns
 WHERE created_at > now() - interval '1 hour' AND channel <> 'test'
   AND outcome <> 'summary'
@@ -79,13 +80,27 @@ WHERE pending_since < now() - interval '2 minutes' AND handler = 'assistant'
 """)
 
 
-# The most common reason for failed replies, as the start of a sentence.
+# Only account errors warrant sending an administrator to credential settings.
 REASONS = {
-    "llm_credentials_rejected": "The AI account's key is being refused: save a working key ",
-    "llm_credits_exhausted": "The AI account has run out of credit: top it up, then check it ",
-    "llm_rate_limited": "The AI account is hitting its rate limit: raise it, or check the account ",
-    "llm_request_rejected": "The AI service refuses the requests; check the chosen model ",
+    "llm_credentials_rejected": "The AI key was refused. Check it under Providers and email.",
+    "llm_credits_exhausted": "AI credit ran out. Check the account under Providers and email.",
+    "llm_rate_limited": "The AI service rate limit was reached.",
+    "llm_request_rejected": "The AI service rejected the request. Check the chosen model.",
+    "llm_timeout": "The AI service took too long to respond.",
+    "llm_unavailable": "The AI service was unavailable.",
+    "llm_interrupted": "The AI response was interrupted.",
+    "llm_response_blocked": "The AI service blocked a response.",
+    "llm_invalid_response": "The AI service returned an unusable response.",
+    "could_not_finish": "The receptionist could not complete a request. Review its activity.",
+    "message_failed": "A message could not be saved. Review the affected calls for callbacks.",
 }
+
+
+def reply_failures(total: int, failed: int, errors: list[str | None]) -> str:
+    messages = dict.fromkeys(
+        REASONS.get(code or "", "Review the affected replies.") for code in errors
+    )
+    return f"{failed} of {total} replies failed in the last hour. " + " ".join(messages)
 
 
 class HealthItem(BaseModel):
@@ -367,9 +382,7 @@ class SystemHealthService:
                 key="receptionist",
                 title="The receptionist",
                 status="problem",
-                detail=f"{failed} of {total} replies failed in the last hour. "
-                + REASONS.get(str(replies["usual_error"]), "Check the AI model account ")
-                + "under Providers and email.",
+                detail=reply_failures(total, failed, replies["errors"]),
             )
         elif first is not None and total >= 5 and float(first) > 2500:
             receptionist = HealthItem(
